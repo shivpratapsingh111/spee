@@ -299,8 +299,9 @@ impl Ibus {
         if let Some(p) = &self.previous {
             let r = Self::bus(c).and_then(|b| b.call_method("SetGlobalEngine", &(p.as_str(),)).map(drop));
             crate::debug(|| format!("ibus: back to {p}: {}", r.is_ok()));
+            // Without an earlier engine Spee stays selected, and IBus will not repeat what it told us about the field.
+            *self.f.lock().unwrap() = Field::default();
         }
-        *self.f.lock().unwrap() = Field::default();
     }
 
     fn emit<B: serde::Serialize + zbus::zvariant::DynamicType>(&self, name: &str, body: &B) -> bool {

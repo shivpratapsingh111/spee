@@ -1,6 +1,7 @@
 //! The clipboard and pasting, through X11 on a thread of its own. X11 needs no keyboard focus for this, and on Wayland
 //! the desktop passes the clipboard on to every app.
 
+use crate::remote::Remote;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -14,7 +15,7 @@ type R<T> = Result<T, Box<dyn std::error::Error>>;
 
 enum Cmd {
     Set(String),
-    Paste(String, Box<dyn FnOnce(bool) + Send>),
+    Paste(String, bool, Box<dyn FnOnce(bool) + Send>),
     X(Event),
 }
 
@@ -58,7 +59,7 @@ const NAMES: [&str; 14] = [
 pub struct Clipboard(Sender<Cmd>);
 
 impl Clipboard {
-    pub fn new() -> R<Clipboard> {
+    pub fn new(remote: Option<Remote>) -> R<Clipboard> {
         let (x, n) = x11rb::connect(None)?;
         let root = x.setup().roots[n].root;
         let win = x.generate_id()?;
@@ -72,7 +73,7 @@ impl Clipboard {
         let (tx, rx) = channel();
         let (events, etx) = (x.clone(), tx.clone());
         std::thread::spawn(move || while events.wait_for_event().is_ok_and(|e| etx.send(Cmd::X(e)).is_ok()) {});
-        let mut w = Worker { x, root, win, a: Atoms(atoms), rx, own: vec![], moving: vec![], readers: vec![], later: vec![] };
+        let mut w = Worker { x, root, win, a: Atoms(atoms), rx, own: vec![], moving: vec![], readers: vec![], later: vec![], remote };
         std::thread::spawn(move || w.run());
         Ok(Clipboard(tx))
     }
@@ -82,10 +83,10 @@ impl Clipboard {
         let _ = self.0.send(Cmd::Set(text.trim_end().to_string()));
     }
 
-    /// Pastes into the focused X11 app and puts the old clipboard back. If that is not possible, the text stays on the
-    /// clipboard and `done` gets false.
-    pub fn paste(&self, text: &str, done: impl FnOnce(bool) + Send + 'static) {
-        let _ = self.0.send(Cmd::Paste(text.to_string(), Box::new(done)));
+    /// Pastes into the focused app and puts the old clipboard back. If that is not possible, the text stays on the
+    /// clipboard and `done` gets false. Wayland apps need the desktop's permission, so they are only tried if `ask`.
+    pub fn paste(&self, text: &str, ask: bool, done: impl FnOnce(bool) + Send + 'static) {
+        let _ = self.0.send(Cmd::Paste(text.to_string(), ask, Box::new(done)));
     }
 }
 
@@ -100,6 +101,7 @@ struct Worker {
     /// Windows that fetched the content itself, not only the list of formats.
     readers: Vec<Window>,
     later: Vec<Cmd>,
+    remote: Option<Remote>,
 }
 
 impl Worker {
@@ -108,8 +110,8 @@ impl Worker {
             let c = if self.later.is_empty() { self.rx.recv().ok() } else { Some(self.later.remove(0)) };
             match c {
                 Some(Cmd::Set(t)) => drop(self.own(text_items(&self.a, &t, false), false)),
-                Some(Cmd::Paste(t, done)) => {
-                    let ok = self.paste(&t).unwrap_or_else(|e| {
+                Some(Cmd::Paste(t, ask, done)) => {
+                    let ok = self.paste(&t, ask).unwrap_or_else(|e| {
                         crate::debug(|| format!("paste: {e}"));
                         false
                     });
@@ -171,8 +173,18 @@ impl Worker {
         Ok(Some((w, String::from_utf8_lossy(&c).to_lowercase())))
     }
 
-    fn paste(&mut self, text: &str) -> R<bool> {
-        let Some((window, class)) = self.active()? else { return Ok(false) };
+    fn paste(&mut self, text: &str, ask: bool) -> R<bool> {
+        let Some((window, class)) = self.active()? else {
+            return match self.remote.clone().filter(|_| ask) {
+                Some(r) if r.allowed() => self.paste_remote(text, &r),
+                Some(r) => {
+                    // The answer comes too late for this text, which stays on the clipboard.
+                    r.ask();
+                    Ok(false)
+                }
+                None => Ok(false),
+            };
+        };
         let terminal = ["term", "rxvt", "konsole", "kitty", "alacritty", "ghostty"].iter().any(|t| class.contains(t));
         let old = self.save();
         // In a terminal a line break would run the command.
@@ -199,6 +211,28 @@ impl Worker {
         let end = Instant::now() + FETCH;
         self.until(end, |w, _| w.moving.is_empty().then_some(()));
         self.own(old, terminal)?;
+        Ok(true)
+    }
+
+    /// Pastes into a Wayland app. Shift+Insert works in terminals too, where Ctrl+V does not.
+    fn paste_remote(&mut self, text: &str, r: &Remote) -> R<bool> {
+        const SHIFT: i32 = 42;
+        const INSERT: i32 = 110;
+        let keys = r.open()?;
+        let old = self.save();
+        // It is unknown whether this is a terminal, where a line break would run the command.
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ") + " ";
+        self.own(text_items(&self.a, &text, true), true)?;
+        // Clipboard managers read it right away. Let them pass, then count.
+        self.until(Instant::now() + Duration::from_millis(250), |_, _| None::<()>);
+        self.readers.clear();
+        keys.press(&[SHIFT, INSERT])?;
+        let got = self.until(Instant::now() + FETCH, |w, _| (!w.readers.is_empty()).then_some(()));
+        if got.is_none() {
+            return Ok(false);
+        }
+        self.until(Instant::now() + SETTLE, |_, _| None::<()>);
+        self.own(old, true)?;
         Ok(true)
     }
 

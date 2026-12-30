@@ -6,15 +6,15 @@ use std::sync::mpsc::Sender;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PATH: &str = "/org/freedesktop/portal/desktop";
+pub const PORTAL: &str = "org.freedesktop.portal.Desktop";
+pub const PATH: &str = "/org/freedesktop/portal/desktop";
 const IFACE: &str = "org.freedesktop.portal.GlobalShortcuts";
 
-type Opts<'a> = HashMap<&'a str, Value<'a>>;
-type Answer = HashMap<String, OwnedValue>;
+pub type Opts<'a> = HashMap<&'a str, Value<'a>>;
+pub type Answer = HashMap<String, OwnedValue>;
 
 /// Portal calls answer later, with a signal on a request object whose path is known in advance.
-fn request(c: &Connection, token: &str, call: impl FnOnce() -> zbus::Result<()>) -> zbus::Result<Answer> {
+pub fn request(c: &Connection, token: &str, call: impl FnOnce() -> zbus::Result<()>) -> zbus::Result<Answer> {
     let me = c.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
     let p = Proxy::new(c, PORTAL, format!("{PATH}/request/{me}/{token}"), "org.freedesktop.portal.Request")?;
     let mut answers = p.receive_signal("Response")?;
