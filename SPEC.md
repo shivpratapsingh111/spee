@@ -234,4 +234,5 @@ Each ends in something you can run. Untested risks come as early as possible.
 
 ## 13. Changes since approval
 
-None.
+- **2026-12-30, insertion on GNOME.** GNOME reports the same input focus for an empty desktop and for a text field, so an insertion could silently go nowhere. Spee now counts a field as real only if the app reports a text cursor. Seen in Text Editor, Chrome, Firefox and Terminator; absent on the empty desktop, in the file manager and on a web page without a field.
+- **2026-12-30, audio threads.** Voice detection runs on its own small thread next to the engine, so the countdown and level stay right when recognition falls behind.

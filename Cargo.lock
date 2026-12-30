@@ -764,6 +764,7 @@ name = "spee"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "serde",
  "tiny-skia",
  "tinyasr",
  "x11rb",
