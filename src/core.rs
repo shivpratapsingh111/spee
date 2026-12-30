@@ -81,7 +81,8 @@ pub enum View {
     Held,
     Muted,
     /// Share of the countdown that is left, 0 to 1.
-    Countdown(f32),
+    /// The share that is left, and the whole seconds.
+    Countdown(f32, u8),
     Finishing,
     Problem(Problem),
 }
@@ -218,7 +219,7 @@ impl Core {
             State::Listening => {
                 let (from, to) = self.window();
                 let s = self.silence();
-                if s >= from { View::Countdown(((to - s) / (to - from)).clamp(0.0, 1.0)) } else { View::Listening }
+                if s >= from { View::Countdown(((to - s) / (to - from)).clamp(0.0, 1.0), (to - s).ceil().max(1.0) as u8) } else { View::Listening }
             }
             State::Finishing if now - self.since > 0.3 => View::Finishing,
             State::Finishing => View::Listening,
@@ -663,7 +664,7 @@ mod tests {
         s.say("done").pause(0.9).voice(0.9, false);
         assert_eq!(s.view(), View::Listening);
         s.voice(0.6, false);
-        assert!(matches!(s.view(), View::Countdown(x) if x > 0.3 && x < 0.7));
+        assert!(matches!(s.view(), View::Countdown(x, 1) if x > 0.3 && x < 0.7));
         s.voice(0.4, false);
         assert_eq!(s.take(), []);
         s.voice(0.2, false);

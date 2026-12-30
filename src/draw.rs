@@ -1,7 +1,7 @@
 //! Drawing for the strip and the window: text, key names and rounded shapes, in a light or dark palette.
 
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Stroke, Transform};
+use tiny_skia::{Color as Rgba, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, PremultipliedColorU8, SpreadMode, Stroke, Transform};
 
 pub type Rgb = (u8, u8, u8);
 
@@ -15,6 +15,12 @@ pub struct Colours {
 const LIGHT: Colours = Colours { surface: (255, 255, 255), ink: (0x17, 0x18, 0x1a), dim: (0x5c, 0x60, 0x66), line: (0xb9, 0xbd, 0xc2), key: (0xec, 0xee, 0xf0) };
 const DARK: Colours = Colours { surface: (0x17, 0x18, 0x1a), ink: (0xf5, 0xf5, 0xf3), dim: (0xa9, 0xad, 0xb2), line: (0x50, 0x55, 0x5a), key: (0x2b, 0x2e, 0x32) };
 
+/// Room around the strip for its shadow.
+pub const SHADOW: f32 = 22.0;
+/// How solid the glass is. Without blur behind it, it must hide enough for the words to stay readable on anything.
+const SOLID: (f32, f32) = (0.94, 0.93);
+const SOLID_BLURRED: (f32, f32) = (0.87, 0.84);
+
 pub enum Piece<'a> {
     Text(&'a str),
     Key(&'a str),
@@ -26,6 +32,14 @@ pub struct Look {
     pub dark: bool,
     pub family: String,
     pub scale: f32,
+    /// The desktop blurs what is behind the strip.
+    pub blurred: bool,
+    /// The user asked for high contrast: no glass.
+    pub plain: bool,
+    /// The user asked for less motion.
+    pub still: bool,
+    /// The last glass drawn, because its shadow is the slowest part.
+    glass: Option<((u32, u32, [bool; 3], u32), Pixmap)>,
 }
 
 /// Wrapped text, ready to draw.
@@ -39,7 +53,7 @@ pub struct Block {
 
 impl Look {
     pub fn new(scale: f32) -> Look {
-        Look { fonts: FontSystem::new(), glyphs: SwashCache::new(), dark: false, family: "sans-serif".into(), scale }
+        Look { fonts: FontSystem::new(), glyphs: SwashCache::new(), dark: false, family: "sans-serif".into(), scale, blurred: false, plain: false, still: false, glass: None }
     }
 
     pub fn colours(&self) -> &'static Colours {
@@ -149,18 +163,81 @@ impl Look {
         }
     }
 
-    /// The strip's empty surface.
-    pub fn panel(&self, w: f32, h: f32) -> Pixmap {
-        let c = self.colours();
-        let mut pix = self.canvas(w, h);
-        self.round(&mut pix, 0.5, 0.5, w - 1.0, h - 1.0, 10.0, c.surface);
-        self.outline(&mut pix, 0.5, 0.5, w - 1.0, h - 1.0, 10.0, c.line, 1.0);
+    /// Half the height for one row, so the ends are round.
+    pub fn radius(h: f32) -> f32 {
+        (h / 2.0).min(24.0)
+    }
+
+    /// The strip's empty surface: a drop of glass with its shadow around it. The size is without the shadow.
+    pub fn panel(&mut self, w: f32, h: f32) -> Pixmap {
+        let key = (w as u32, h as u32, [self.dark, self.blurred, self.plain], self.scale.to_bits());
+        if let Some((k, p)) = &self.glass {
+            if *k == key {
+                return p.clone();
+            }
+        }
+        let s = self.scale;
+        let (m, r) = (SHADOW * s, Self::radius(h) * s);
+        let mut pix = self.canvas(w + 2.0 * SHADOW, h + 2.0 * SHADOW);
+        let (x, y, w, h) = (m, m, w * s, h * s);
+        let id = Transform::identity();
+        // The shadow: many faint layers, each a little larger, cut out under the glass so it stays clear.
+        let layers = 18;
+        for i in 0..layers {
+            let g = (i as f32 / layers as f32) * 16.0 * s;
+            if let Some(p) = shape(x - g, y - g + 5.0 * s, w + 2.0 * g, h + 2.0 * g, r + g) {
+                let t = 1.0 - i as f32 / layers as f32;
+                pix.fill_path(&p, &tint(0.0, 0.0, 0.0, if self.dark { 0.040 } else { 0.022 } * t), FillRule::Winding, id, None);
+            }
+        }
+        let Some(body) = shape(x, y, w, h, r) else { return pix };
+        let mut cut = tint(0.0, 0.0, 0.0, 1.0);
+        cut.blend_mode = tiny_skia::BlendMode::Clear;
+        pix.fill_path(&body, &cut, FillRule::Winding, id, None);
+        let solid = if self.plain { (1.0, 1.0) } else if self.blurred { SOLID_BLURRED } else { SOLID };
+        let c = self.colours().surface;
+        let f = |v: u8| v as f32 / 255.0;
+        pix.fill_path(&body, &tint(f(c.0), f(c.1), f(c.2), if self.dark { solid.1 } else { solid.0 }), FillRule::Winding, id, None);
+        if self.plain {
+            if let Some(p) = shape(x + s, y + s, w - 2.0 * s, h - 2.0 * s, r - s) {
+                pix.stroke_path(&p, &paint(self.colours().ink), &Stroke { width: 2.0 * s, ..Default::default() }, id, None);
+            }
+            self.glass = Some((key, pix.clone()));
+            return pix;
+        }
+        // Light falls in from above and gathers again at the lower edge.
+        let sheen = if self.dark { [0.13, 0.02, 0.0, 0.05] } else { [0.55, 0.10, 0.0, 0.30] };
+        pix.fill_path(&body, &down(y, y + h, &[(0.0, 1.0, sheen[0]), (0.45, 1.0, sheen[1]), (0.55, 1.0, sheen[2]), (1.0, 1.0, sheen[3])]), FillRule::Winding, id, None);
+        // The rim: a dark hairline that holds the shape on white, and inside it the bright edge of the glass.
+        let hair = Stroke { width: s, ..Default::default() };
+        if let Some(p) = shape(x - 0.5 * s, y - 0.5 * s, w + s, h + s, r + 0.5 * s) {
+            pix.stroke_path(&p, &tint(0.0, 0.0, 0.0, if self.dark { 0.55 } else { 0.16 }), &hair, id, None);
+        }
+        if let Some(p) = shape(x + 0.6 * s, y + 0.6 * s, w - 1.2 * s, h - 1.2 * s, r - 0.6 * s) {
+            let e = if self.dark { [0.50, 0.12, 0.08, 0.28] } else { [1.0, 0.65, 0.45, 1.0] };
+            let light = down(y, y + h, &[(0.0, 1.0, e[0]), (0.35, 1.0, e[1]), (0.7, 1.0, e[2]), (1.0, 1.0, e[3])]);
+            pix.stroke_path(&p, &light, &Stroke { width: 1.2 * s, ..Default::default() }, id, None);
+        }
+        self.glass = Some((key, pix.clone()));
         pix
     }
 
     pub fn canvas(&self, w: f32, h: f32) -> Pixmap {
         Pixmap::new((w * self.scale).max(1.0) as u32, (h * self.scale).max(1.0) as u32).expect("a small picture")
     }
+}
+
+fn tint(r: f32, g: f32, b: f32, a: f32) -> Paint<'static> {
+    let mut p = Paint { anti_alias: true, ..Default::default() };
+    p.set_color(Rgba::from_rgba(r, g, b, a).expect("between 0 and 1"));
+    p
+}
+
+/// A gradient from top to bottom: place, brightness and strength of each step.
+fn down(from: f32, to: f32, steps: &[(f32, f32, f32)]) -> Paint<'static> {
+    let stops = steps.iter().map(|(at, v, a)| GradientStop::new(*at, Rgba::from_rgba(*v, *v, *v, *a).expect("between 0 and 1"))).collect();
+    let g = LinearGradient::new(Point::from_xy(0.0, from), Point::from_xy(0.0, to), stops, SpreadMode::Pad, Transform::identity());
+    Paint { anti_alias: true, shader: g.expect("two different ends"), ..Default::default() }
 }
 
 fn paint(c: Rgb) -> Paint<'static> {

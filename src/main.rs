@@ -20,7 +20,7 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use ui::{Action, Page};
 use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::OwnedValue;
+use zbus::zvariant::{OwnedValue, Value};
 
 /// Everything the main thread reacts to.
 pub enum Msg {
@@ -37,10 +37,19 @@ pub enum Msg {
     Ui(x11rb::protocol::Event),
     /// Opened from the app menu, with the desktop's startup id.
     Open(String),
+    /// The desktop's look, at the start and when it changes.
+    Look(Setting),
     /// KDE's input method connection, from the helper.
     InputMethod(std::os::fd::OwnedFd),
     /// Asked to stop, by the session or a signal.
     Stop,
+}
+
+pub enum Setting {
+    Dark(bool),
+    Contrast(bool),
+    Still(bool),
+    Font(String),
 }
 
 /// Diagnostics, only with SPEE_DEBUG set. Never contains dictated words.
@@ -98,10 +107,46 @@ fn first_start() -> bool {
     first
 }
 
-/// A desktop setting, from the settings portal.
-fn setting(c: &Connection, ns: &str, key: &str) -> Option<OwnedValue> {
-    let p = Proxy::new(c, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings").ok()?;
-    p.call("ReadOne", &(ns, key)).ok()
+/// Reads the desktop's look now and passes on every change.
+fn follow_look(c: &Connection, tx: &Sender<Msg>) {
+    const APPEARANCE: &str = "org.freedesktop.appearance";
+    const GNOME: &str = "org.gnome.desktop.interface";
+    const KEYS: [(&str, &str); 5] = [(APPEARANCE, "color-scheme"), (APPEARANCE, "contrast"), (APPEARANCE, "reduced-motion"), (GNOME, "enable-animations"), (GNOME, "font-name")];
+    let send = |tx: &Sender<Msg>, key: &str, v: Value<'_>| {
+        // Older portals wrap the value twice.
+        let mut v = v;
+        while let Value::Value(inner) = v {
+            v = *inner;
+        }
+        let set = match (key, &v) {
+            ("color-scheme", Value::U32(n)) => Setting::Dark(*n == 1),
+            ("contrast", Value::U32(n)) => Setting::Contrast(*n == 1),
+            ("reduced-motion", Value::U32(n)) => Setting::Still(*n == 1),
+            ("enable-animations", Value::Bool(b)) => Setting::Still(!b),
+            ("font-name", Value::Str(f)) => Setting::Font(f.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ').to_string()),
+            _ => return,
+        };
+        let _ = tx.send(Msg::Look(set));
+    };
+    let Ok(p) = Proxy::new(c, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings") else { return };
+    let changes = p.receive_signal("SettingChanged");
+    for (ns, key) in KEYS {
+        let v: zbus::Result<OwnedValue> = p.call("ReadOne", &(ns, key)).or_else(|_| p.call("Read", &(ns, key)));
+        if let Ok(v) = v {
+            send(tx, key, v.into());
+        }
+    }
+    let (Ok(changes), tx) = (changes, tx.clone()) else { return };
+    std::thread::spawn(move || {
+        for m in changes {
+            let b = m.body();
+            if let Ok((ns, key, v)) = b.deserialize::<(&str, &str, Value<'_>)>() {
+                if KEYS.contains(&(ns, key)) {
+                    send(&tx, key, v);
+                }
+            }
+        }
+    });
 }
 
 /// Turns the signals that stop a program into a message, so settings can be put back first. Call before any thread starts.
@@ -141,6 +186,9 @@ fn main() {
     }
     let background = std::env::args().any(|a| a == "--background");
     let (tx, rx) = channel();
+    // Big buffers go straight back to the system. Without this, about 10 MB of fragments stay after each dictation.
+    // SAFETY: only sets a limit inside the allocator.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) };
     on_stop(tx.clone());
     let session = match Connection::session() {
         Ok(c) => c,
@@ -175,13 +223,7 @@ fn main() {
 
     // The screen first: starting X11 makes GNOME restart IBus.
     let mut ui = ui::Ui::new(tx.clone()).map_err(|e| debug(|| format!("no strip: {e}"))).ok();
-    if let Some(u) = &mut ui {
-        u.look.dark = setting(&session, "org.freedesktop.appearance", "color-scheme").and_then(|v| u32::try_from(v).ok()) == Some(1);
-        let font = setting(&session, "org.gnome.desktop.interface", "font-name").and_then(|v| String::try_from(v).ok());
-        if let Some(f) = font {
-            u.look.family = f.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ').to_string();
-        }
-    }
+    follow_look(&session, &tx);
     let clipboard = clipboard::Clipboard::new(remote::Remote::new(session.clone())).map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
     let mut ime = field::Field::new(tx.clone());
     let busy = power::watch(&session, &tx);
@@ -284,6 +326,10 @@ fn main() {
             }
             Ok(Msg::Open(startup)) => {
                 open = Some(startup);
+                None
+            }
+            Ok(Msg::Look(s)) => {
+                ui.iter_mut().for_each(|u| u.set(&s));
                 None
             }
             Ok(Msg::InputMethod(fd)) => {
