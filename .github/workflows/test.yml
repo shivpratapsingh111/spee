@@ -19,4 +19,13 @@ jobs:
       - run: tools/fetch-models.sh
       - run: cargo test --release --locked -- --nocapture
       - run: cargo build --release --locked
-      - run: ls -l target/release/spee && ldd target/release/spee
+      - name: Pack, install, run and remove as a user would
+        run: |
+          d=$(mktemp -d); mkdir -p $d/spee dist
+          cp -r target/release/spee models packaging/*.desktop $d/spee/
+          tar -C $d -czf dist/spee-$(uname -m).tar.gz spee
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          SPEE_FROM=file://$PWD/dist sh install.sh
+          ~/.local/bin/spee --version
+          ~/.local/bin/spee --uninstall
+          test ! -e ~/.local/share/spee

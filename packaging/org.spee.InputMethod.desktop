@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Spee
+Comment=Lets Spee write into apps on KDE
+Exec=@SPEE@ --input-method
+Icon=audio-input-microphone
+X-KDE-Wayland-VirtualKeyboard=true
+NoDisplay=true

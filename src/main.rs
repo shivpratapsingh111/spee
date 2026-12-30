@@ -7,12 +7,14 @@ mod draw;
 mod engine;
 mod field;
 mod ibus;
+mod install;
 mod kwin;
 mod oldkeys;
 mod power;
 mod remote;
 mod shortcut;
 mod ui;
+mod update;
 
 use core::{Core, In, Out, View};
 use std::path::PathBuf;
@@ -24,7 +26,8 @@ use zbus::zvariant::{OwnedValue, Value};
 
 /// Everything the main thread reacts to.
 pub enum Msg {
-    Key(In),
+    /// With the time it happened, because a busy moment must not turn a tap into a hold.
+    Key(In, Instant),
     /// From the audio and engine threads, with the dictation it belongs to.
     Dictation(u64, In),
     Level(f32),
@@ -32,8 +35,12 @@ pub enum Msg {
     Shortcuts(Option<(String, String)>),
     Focus(bool),
     Password,
+    /// Look for typed text in the field.
     Typed,
-    Pasted(bool),
+    /// With the dictation it belongs to.
+    Pasted(u64, bool),
+    /// The screen connection is gone.
+    ScreenGone,
     Ui(x11rb::protocol::Event),
     /// Opened from the app menu, with the desktop's startup id.
     Open(String),
@@ -41,8 +48,16 @@ pub enum Msg {
     Look(Setting),
     /// KDE's input method connection, from the helper.
     InputMethod(std::os::fd::OwnedFd),
+    /// A new version is in place. Repeated every hour.
+    Updated,
     /// Asked to stop, by the session or a signal.
     Stop,
+}
+
+impl Msg {
+    pub fn key(e: In) -> Msg {
+        Msg::Key(e, Instant::now())
+    }
 }
 
 pub enum Setting {
@@ -75,15 +90,20 @@ impl Remote {
     /// A press reported by an old GNOME's custom shortcut, which says nothing about holding.
     fn toggle(&self) {
         let tx = self.0.lock().unwrap();
-        let _ = tx.send(Msg::Key(In::KeyDown));
-        let _ = tx.send(Msg::Key(In::KeyUp));
+        let _ = tx.send(Msg::key(In::KeyDown));
+        let _ = tx.send(Msg::key(In::KeyUp));
     }
     fn cancel(&self) {
-        let _ = self.0.lock().unwrap().send(Msg::Key(In::Cancel));
+        let _ = self.0.lock().unwrap().send(Msg::key(In::Cancel));
     }
     fn quit(&self) {
         let _ = self.0.lock().unwrap().send(Msg::Stop);
     }
+}
+
+/// Calls the running Spee, without starting one.
+pub fn ask_running(method: &str) -> bool {
+    Connection::session().and_then(|c| Proxy::new(&c, NAME, PATH, NAME)?.call_method(method, &()).map(drop)).is_ok()
 }
 
 fn models() -> PathBuf {
@@ -177,12 +197,20 @@ fn main() {
     // Sent to the running Spee, without starting one.
     for (arg, method) in [("--toggle", "Toggle"), ("--cancel", "Cancel"), ("--quit", "Quit")] {
         if std::env::args().any(|a| a == arg) {
-            let r = Connection::session().and_then(|c| Proxy::new(&c, NAME, PATH, NAME)?.call_method(method, &()).map(drop));
-            if r.is_err() {
+            if !ask_running(method) {
                 eprintln!("Spee is not running.");
             }
             return;
         }
+    }
+    if std::env::args().any(|a| a == "--version") {
+        return println!("spee {}", update::VERSION);
+    }
+    if std::env::args().any(|a| a == "--uninstall") {
+        return install::uninstall();
+    }
+    if !install::is_child() {
+        std::process::exit(install::keep_running());
     }
     let background = std::env::args().any(|a| a == "--background");
     let (tx, rx) = channel();
@@ -190,7 +218,8 @@ fn main() {
     // SAFETY: only sets a limit inside the allocator.
     unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) };
     on_stop(tx.clone());
-    let session = match Connection::session() {
+    // A desktop service that hangs must not hang Spee.
+    let session = match zbus::blocking::connection::Builder::session().and_then(|b| b.method_timeout(Duration::from_secs(10)).build()) {
         Ok(c) => c,
         Err(e) => return eprintln!("Spee needs a desktop session: {e}"),
     };
@@ -222,31 +251,65 @@ fn main() {
     }
 
     // The screen first: starting X11 makes GNOME restart IBus.
-    let mut ui = ui::Ui::new(tx.clone()).map_err(|e| debug(|| format!("no strip: {e}"))).ok();
+    let start = Instant::now();
+    let mut ui = loop {
+        match ui::Ui::new(tx.clone()) {
+            Ok(u) => break Some(u),
+            // At login the screen may still be on its way.
+            Err(_) if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(250)),
+            Err(e) => {
+                eprintln!("Spee needs a screen: {e}");
+                std::process::exit(1);
+            }
+        }
+    };
     follow_look(&session, &tx);
     let clipboard = clipboard::Clipboard::new(remote::Remote::new(session.clone())).map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
     let mut ime = field::Field::new(tx.clone());
+    update::watch(tx.clone());
+    let mut last_used = Instant::now();
     let busy = power::watch(&session, &tx);
-    let mut away = false;
+    let (mut away, mut screen_gone) = (false, false);
     let (ask, asked) = channel::<()>();
     {
         let tx = tx.clone();
         std::thread::spawn(move || {
+            use shortcut::End;
+            let mut failed = 0;
             for n in 1.. {
-                if let Err(e) = shortcut::run(&session, &tx, n) {
-                    debug(|| format!("shortcut portal: {e}"));
-                    let old = if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-                        oldkeys::grab(&tx).map_err(|e| debug(|| format!("shortcut grab: {e}"))).is_ok()
-                    } else {
-                        oldkeys::gnome(&tx)
-                    };
-                    if !old {
-                        let _ = tx.send(Msg::Shortcuts(None));
+                let wait = match shortcut::run(&session, &tx, n) {
+                    Ok(End::Declined) => None,
+                    Ok(End::Lost) => {
+                        failed = 0;
+                        Some(1)
                     }
+                    Err(e) => {
+                        debug(|| format!("shortcut portal: {e}"));
+                        let absent = matches!(&e, zbus::Error::MethodError(n, ..) if n.contains("Unknown"));
+                        let old = if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+                            oldkeys::grab(&tx).map_err(|e| debug(|| format!("shortcut grab: {e}"))).is_ok()
+                        } else {
+                            absent && oldkeys::gnome(&tx)
+                        };
+                        failed += 1;
+                        match old {
+                            true => None,
+                            // Right after login the desktop may not be ready yet.
+                            false if failed < 6 => Some(failed),
+                            false => {
+                                let _ = tx.send(Msg::Shortcuts(None));
+                                None
+                            }
+                        }
+                    }
+                };
+                match wait {
+                    Some(s) => std::thread::sleep(Duration::from_secs(s)),
+                    None if asked.recv().is_err() => return,
+                    None => failed = 5,
                 }
-                if asked.recv().is_err() {
-                    return;
-                }
+                // A new portal does not know us yet.
+                shortcut::register(&session);
             }
         });
     }
@@ -270,9 +333,15 @@ fn main() {
         } else {
             rx.recv_timeout(Duration::from_millis(40))
         };
+        if let Some(s) = ime.take_typed() {
+            live.clear();
+            core.handle(now(), In::Typed(s));
+        }
         let mut open = None;
+        let mut at = None;
         let ev = match m {
-            Ok(Msg::Key(e)) => {
+            Ok(Msg::Key(e, t)) => {
+                at = Some(t.saturating_duration_since(begin).as_secs_f64());
                 if e == In::KeyDown && matches!(core.view(now()), View::Hidden | View::Problem(_) | View::Welcome) {
                     pressed = now();
                 }
@@ -316,11 +385,13 @@ fn main() {
                 None
             }
             Ok(Msg::Password) => Some(In::PasswordField),
-            Ok(Msg::Typed) => {
-                live.clear();
-                Some(In::Typed)
+            Ok(Msg::Typed) => None,
+            Ok(Msg::ScreenGone) => {
+                screen_gone = true;
+                Some(In::Leaving)
             }
-            Ok(Msg::Pasted(ok)) => {
+            Ok(Msg::Pasted(i, _)) if i != id => None,
+            Ok(Msg::Pasted(_, ok)) => {
                 debug(|| format!("pasted {ok}, {:.0} ms after finishing", (now() - pressed) * 1e3));
                 Some(In::Inserted(ok))
             }
@@ -334,6 +405,14 @@ fn main() {
             }
             Ok(Msg::InputMethod(fd)) => {
                 ime.connect(fd);
+                None
+            }
+            Ok(Msg::Updated) => {
+                // Starting again forgets the last text, so not while it could still be wanted.
+                if core.idle() && (core.last().is_empty() || last_used.elapsed() > update::HOUR) {
+                    ime.quit();
+                    std::process::exit(install::AGAIN);
+                }
                 None
             }
             Ok(Msg::Stop) => {
@@ -357,7 +436,7 @@ fn main() {
                 }
                 Some(Action::Quit) => {
                     ime.quit();
-                oldkeys::remove_gnome();
+                    oldkeys::remove_gnome();
                     return;
                 }
                 None => None,
@@ -373,13 +452,14 @@ fn main() {
             };
             u.open_window(page, &startup);
         }
-        let mut todo: Vec<Out> = ev.map_or(vec![], |e| core.handle(now(), e));
+        let mut todo: Vec<Out> = ev.map_or(vec![], |e| core.handle(at.unwrap_or(now()), e));
         todo.extend(core.handle(now(), In::Tick));
         let mut i = 0;
         while i < todo.len() {
             match &todo[i] {
                 Out::Start => {
                     id += 1;
+                    last_used = Instant::now();
                     live.clear();
                     paste = None;
                     let _ = atx.send(audio::Cmd::Open(id));
@@ -423,15 +503,24 @@ fn main() {
         }
         if let (Some(c), true) = (&clipboard, paste.as_ref().is_some_and(|(_, by)| !core.key_down() || now() > *by)) {
             let (t, _) = paste.take().expect("just checked");
-            let tx = tx.clone();
-            c.paste(&t, wayland && !attached, move |ok| drop(tx.send(Msg::Pasted(ok))));
+            let (tx, id) = (tx.clone(), id);
+            c.paste(&t, wayland && !attached, move |ok| drop(tx.send(Msg::Pasted(id, ok))));
         }
         if !core.busy() {
             let _ = busy.send(false);
+            if screen_gone {
+                // The first process starts Spee again, with a new connection.
+                ime.quit();
+                std::process::exit(1);
+            }
         }
         if let Some(u) = &mut ui {
             let words = (!live.is_empty() && !ime.shows_words()).then_some((live.as_str(), sure));
+            let was = u.shown();
             u.show(core.view(now()), words);
+            if u.shown() && !was && core.busy() {
+                debug(|| format!("strip {:.0} ms after the press", (now() - pressed) * 1e3));
+            }
         }
     }
 }

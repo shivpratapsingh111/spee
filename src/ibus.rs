@@ -28,6 +28,8 @@ struct Field {
     shown: String,
     /// Taken out of the field while Alt or Super is down, so switching windows leaves nothing behind.
     lifted: bool,
+    /// Text that became permanent because the user typed, until the main thread has heard of it.
+    typed: Option<String>,
 }
 type Shared = Arc<Mutex<Field>>;
 
@@ -116,7 +118,7 @@ impl Engine {
         const RELEASE: u32 = 1 << 30;
         const ALT_OR_SUPER: u32 = 1 << 3 | 1 << 6 | 1 << 26;
         let up = state & RELEASE != 0;
-        let shown = self.f.lock().unwrap().shown.clone();
+        let mut shown = self.f.lock().unwrap().shown.clone();
         if shown.is_empty() {
             return false;
         }
@@ -131,7 +133,15 @@ impl Engine {
             _ if up || state & ALT_OR_SUPER != 0 => {}
             // Typing: the words so far become permanent first, then the key follows.
             _ => {
-                self.f.lock().unwrap().shown.clear();
+                {
+                    let mut f = self.f.lock().unwrap();
+                    // The main thread may have changed it since.
+                    if f.shown != shown {
+                        shown.clone_from(&f.shown);
+                    }
+                    f.shown.clear();
+                    f.typed = Some(shown.clone());
+                }
                 emit_preedit(c, "").await;
                 emit(c, "CommitText", &(text(&(shown + " "), false),)).await;
                 let _ = self.tx.send(Msg::Typed);
@@ -311,7 +321,8 @@ impl Ibus {
     /// Shows provisional words in the field.
     pub fn show(&self, s: &str) {
         let mut f = self.f.lock().unwrap();
-        if !f.focused || f.caps & CAN_PREEDIT == 0 || f.shown == s || matches!(f.purpose, PASSWORD | PIN) {
+        // First the main thread must know which words are already permanent.
+        if f.typed.is_some() || !f.focused || f.caps & CAN_PREEDIT == 0 || f.shown == s || matches!(f.purpose, PASSWORD | PIN) {
             return;
         }
         if f.shown.is_empty() && f.cursor {
@@ -321,6 +332,10 @@ impl Ibus {
         if !f.lifted {
             self.emit("UpdatePreeditText", &(text(s, true), s.chars().count() as u32, !s.is_empty(), 0u32));
         }
+    }
+
+    pub fn take_typed(&self) -> Option<String> {
+        self.f.lock().unwrap().typed.take()
     }
 
     /// Whether the focused field can show provisional words.

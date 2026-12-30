@@ -76,7 +76,10 @@ with Desk() as d:
     d.shot('6-cancelled')
 
     check('Spee still runs', spee.poll() is None)
-    status = open(f'/proc/{spee.pid}/status').read()
+    status = open(f'/proc/{worker(spee)}/status').read()
     print('memory', [' '.join(l.split()) for l in status.splitlines() if l.startswith(('VmRSS', 'RssAnon', 'RssFile'))])
     print(log())
+    import re
+    ms = sorted(int(n) for n in re.findall(r'strip (\d+) ms', open(RUN + '/spee.log').read()))
+    check('strip within 100 ms of the press', ms and ms[-1] <= 100, ms)
 sys.exit(bad > 0)

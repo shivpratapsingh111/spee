@@ -1,0 +1,7 @@
+Spee stands on the work of others. Thank you.
+
+Speech engine and models: TinyASR, https://github.com/dkaraush/tinyasr, Apache License 2.0
+The models were trained on the YODAS dataset, https://huggingface.co/datasets/espnet/yodas, licensed CC BY 3.0
+Voice detection: Silero VAD, https://github.com/snakers4/silero-vad, MIT License, Copyright (c) 2020-present Silero Team
+
+The libraries inside the program, with their licences:

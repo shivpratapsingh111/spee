@@ -89,7 +89,7 @@ with Desk() as d:
     check('Cancel button', value[0] == before, repr(value[0][len(before):]))
 
     d.keys(SUPER, Z); d.say('jfk.wav'); time.sleep(3)
-    os.kill(spee.pid, signal.SIGKILL); time.sleep(0.7)
+    os.kill(worker(spee), signal.SIGKILL); time.sleep(0.7)
     d.keys(45); time.sleep(0.5)
     check('keyboard works after a crash', value[0].endswith('x'), repr(value[0][len(before):]))
 sys.exit(bad > 0)

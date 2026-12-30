@@ -190,20 +190,28 @@ impl Worker {
         // In a terminal a line break would run the command.
         let text = if terminal { text.split_whitespace().collect::<Vec<_>>().join(" ") + " " } else { text.to_string() };
         self.own(text_items(&self.a, &text, true), terminal)?;
-        // Wait until the shortcut that ended the dictation is released, or its Super key would join in.
-        let end = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < end {
-            let m = u16::from(self.x.query_pointer(self.root)?.reply()?.mask);
-            if m & 0b1101 == 0 && m & u16::from(KeyButMask::MOD4) == 0 {
+        let mask = !self.x.setup().resource_id_mask;
+        let mut got = None;
+        for _ in 0..3 {
+            // Wait until the shortcut that ended the dictation is released, or its Super key would join in.
+            let end = Instant::now() + Duration::from_secs(1);
+            while self.modifiers()? && Instant::now() < end {
+                self.until(Instant::now() + Duration::from_millis(15), |_, _| None::<()>);
+            }
+            self.readers.clear();
+            if terminal { self.press(0xffe1, 0xff63)? } else { self.press(0xffe3, 0x76)? }
+            // Pressed in the middle, for a new dictation: the app saw another shortcut, not ours.
+            let mut spoiled = self.modifiers()?;
+            // Clipboard managers read it too. Only the focused app's own connection counts.
+            let end = Instant::now() + FETCH;
+            while got.is_none() && Instant::now() < end {
+                got = self.until(Instant::now() + Duration::from_millis(15), |w, _| w.readers.iter().any(|r| r & mask == window & mask).then_some(()));
+                spoiled |= self.modifiers()?;
+            }
+            if got.is_some() || !spoiled || self.active()?.map(|a| a.0) != Some(window) {
                 break;
             }
-            self.until(Instant::now() + Duration::from_millis(15), |_, _| None::<()>);
         }
-        self.readers.clear();
-        if terminal { self.press(0xffe1, 0xff63)? } else { self.press(0xffe3, 0x76)? }
-        // Clipboard managers read it too. Only the focused app's own connection counts.
-        let mask = !self.x.setup().resource_id_mask;
-        let got = self.until(Instant::now() + FETCH, |w, _| w.readers.iter().any(|r| r & mask == window & mask).then_some(()));
         if got.is_none() {
             return Ok(false);
         }
@@ -214,15 +222,21 @@ impl Worker {
         Ok(true)
     }
 
+    /// Whether Shift, Ctrl, Alt or Super is down.
+    fn modifiers(&self) -> R<bool> {
+        let m = u16::from(self.x.query_pointer(self.root)?.reply()?.mask);
+        Ok(m & 0b1101 != 0 || m & u16::from(KeyButMask::MOD4) != 0)
+    }
+
     /// Pastes into a Wayland app. Shift+Insert works in terminals too, where Ctrl+V does not.
     fn paste_remote(&mut self, text: &str, r: &Remote) -> R<bool> {
         const SHIFT: i32 = 42;
         const INSERT: i32 = 110;
-        let keys = r.open()?;
         let old = self.save();
         // It is unknown whether this is a terminal, where a line break would run the command.
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ") + " ";
         self.own(text_items(&self.a, &text, true), true)?;
+        let keys = r.open_within(Duration::from_secs(3))?;
         // Clipboard managers read it right away. Let them pass, then count.
         self.until(Instant::now() + Duration::from_millis(250), |_, _| None::<()>);
         self.readers.clear();

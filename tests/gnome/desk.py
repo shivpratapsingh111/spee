@@ -21,6 +21,11 @@ exec gnome-shell --headless --virtual-monitor 1280x800 --wayland-display wl-spee
 '''
 
 
+def worker(p):
+    """Spee's first process only looks after the second one, which does the work."""
+    return int(subprocess.run(['pgrep', '-P', str(p.pid)], capture_output=True, text=True).stdout.split()[0])
+
+
 class Desk:
     def hush(self):
         subprocess.run(['docker', 'exec', PULSE, 'pkill', 'paplay'], capture_output=True)

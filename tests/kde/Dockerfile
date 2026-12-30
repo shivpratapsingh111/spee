@@ -9,5 +9,6 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
   fonts-noto-core && rm -rf /var/lib/apt/lists/*
 # KWin asks for a scheduling right that containers do not give.
 RUN cp /usr/bin/kwin_wayland /tmp/k && mv /tmp/k /usr/bin/kwin_wayland
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 1000 u && mkdir -m 1777 -p /tmp/.X11-unix
 USER u

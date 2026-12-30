@@ -36,8 +36,10 @@ pub fn run(dir: &Path, lang: &str, rx: Receiver<Cmd>, tx: Sender<Msg>) {
     let mut models = try_load().ok();
     // Set when a dictation fell behind: the next one uses the engine's fast mode.
     let mut slow = false;
+    // A dictation that began while the engine was still busy with the one before.
+    let mut next: Option<u64> = None;
     loop {
-        let id = match rx.recv_timeout(UNLOAD) {
+        let id = match next.take().map_or_else(|| rx.recv_timeout(UNLOAD), |id| Ok(Cmd::Start(id))) {
             Ok(Cmd::Start(id)) => id,
             Ok(_) => continue,
             Err(RecvTimeoutError::Timeout) => {
@@ -54,9 +56,12 @@ pub fn run(dir: &Path, lang: &str, rx: Receiver<Cmd>, tx: Sender<Msg>) {
             let _ = tx.send(Msg::Dictation(id, In::ModelDamaged));
             continue;
         };
-        if catch_unwind(AssertUnwindSafe(|| dictate(m, lang, id, &mut slow, &rx, &tx))).is_err() {
-            let _ = tx.send(Msg::Dictation(id, In::EngineFailed));
-            models = None;
+        match catch_unwind(AssertUnwindSafe(|| dictate(m, lang, id, &mut slow, &rx, &tx))) {
+            Ok(n) => next = n,
+            Err(_) => {
+                let _ = tx.send(Msg::Dictation(id, In::EngineFailed));
+                models = None;
+            }
         }
         trim();
     }
@@ -68,7 +73,8 @@ fn trim() {
     unsafe { libc::malloc_trim(0) };
 }
 
-fn dictate(m: &Models, lang: &str, id: u64, slow: &mut bool, rx: &Receiver<Cmd>, tx: &Sender<Msg>) {
+/// Runs one dictation. Returns the next one if that started before this one had ended.
+fn dictate(m: &Models, lang: &str, id: u64, slow: &mut bool, rx: &Receiver<Cmd>, tx: &Sender<Msg>) -> Option<u64> {
     let send = |e: In| tx.send(Msg::Dictation(id, e)).ok();
     let mut s = Session::new(m, lang, Options { low_cpu: *slow, ..Default::default() }).expect("the language is in the model");
     let mut committed: Vec<Word> = vec![];
@@ -81,7 +87,8 @@ fn dictate(m: &Models, lang: &str, id: u64, slow: &mut bool, rx: &Receiver<Cmd>,
             match c {
                 Ok(Cmd::Audio(a)) => queue.extend(a),
                 Ok(Cmd::Finish) => finish = true,
-                Ok(Cmd::Abort) | Ok(Cmd::Start(_)) | Err(TryRecvError::Disconnected) => return,
+                Ok(Cmd::Start(id)) => return Some(id),
+                Ok(Cmd::Abort) | Err(TryRecvError::Disconnected) => return None,
                 Err(TryRecvError::Empty) => break,
             }
         }
@@ -110,7 +117,7 @@ fn dictate(m: &Models, lang: &str, id: u64, slow: &mut bool, rx: &Receiver<Cmd>,
         }
         if last {
             send(In::Final(committed));
-            return;
+            return None;
         }
         match live {
             Some(l) => {

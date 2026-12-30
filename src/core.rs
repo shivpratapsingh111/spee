@@ -34,8 +34,8 @@ pub enum In {
     EngineFailed,
     ModelDamaged,
     PasswordField,
-    /// The user typed, so the words shown so far became permanent.
-    Typed,
+    /// The user typed, so this text, shown until then, became permanent.
+    Typed(String),
     /// Suspend or screen lock.
     Leaving,
     /// Awake and unlocked again.
@@ -323,11 +323,14 @@ impl Core {
                     self.problem(now, Problem::Password, out);
                 }
             }
-            In::Typed => {
+            In::Typed(shown) => {
                 if self.recording() || self.state == State::Finishing {
                     self.keep(&self.words.clone());
+                    // Newer words may have arrived in the meantime, so count what was really shown.
+                    let n = shown.split_whitespace().count();
+                    let last = (1..=self.words.len()).find(|k| self.text(&self.words[..*k]).split_whitespace().count() >= n);
                     // The next word starts after the middle of the last permanent one, however it is revised.
-                    if let Some(w) = self.words.last() {
+                    if let Some(w) = last.or(self.words.len().checked_sub(1)).and_then(|k| self.words.get(k.max(1) - 1)) {
                         self.cut = (w.start + w.end) / 2.0;
                     }
                 }
@@ -349,7 +352,8 @@ impl Core {
                 if self.state == State::Inserting {
                     let p = if ok { self.then.take() } else { Some(Problem::NotInserted) };
                     self.go(now, p.map_or(State::Idle, State::Problem));
-                    if std::mem::take(&mut self.again) {
+                    // A message about the text goes first. Starting would hide it, and the next text could replace this one.
+                    if std::mem::take(&mut self.again) && p.is_none() {
                         self.start(now, out);
                     }
                 }
@@ -419,9 +423,9 @@ impl Core {
         let text = self.text(&words);
         if text.is_empty() {
             out.push(Out::Abort);
-            let next = self.then.take().map_or(State::Idle, State::Problem);
-            self.go(now, next);
-            if std::mem::take(&mut self.again) {
+            let p = self.then.take();
+            self.go(now, p.map_or(State::Idle, State::Problem));
+            if std::mem::take(&mut self.again) && p.is_none() {
                 self.start(now, out);
             }
             return;
@@ -782,7 +786,7 @@ mod tests {
     #[test]
     fn typing_makes_words_permanent_once() {
         let mut s = Sim::listening();
-        s.say("one two").ev(In::Typed).say("one too three");
+        s.say("one two").ev(In::Typed("one two".into())).say("one too three");
         assert!(matches!(s.out.last(), Some(Out::Live { text, sure: 5 }) if text == "three"));
         s.take();
         s.tap().ev(In::Final(words("One two, three.")));
@@ -817,6 +821,24 @@ mod tests {
         let mut s = Sim::listening();
         s.say("long").wait(1801.0);
         assert_eq!(s.take()[0], Out::Finish);
+    }
+
+    #[test]
+    fn a_failed_insert_is_shown_before_a_new_start() {
+        let mut s = Sim::listening();
+        s.say("one").tap();
+        s.tap().ev(In::Final(words("one"))).take();
+        s.ev(In::Inserted(false));
+        assert_eq!(s.view(), View::Problem(Problem::NotInserted));
+        assert!(!s.take().contains(&Out::Start));
+    }
+
+    #[test]
+    fn words_that_arrive_while_typing_are_not_dropped() {
+        let mut s = Sim::listening();
+        s.say("a b c").ev(In::Typed("a b".into())).ev(In::Words { words: words("a b c d"), sure: 0 });
+        let o = &s.out;
+        assert!(matches!(o.last(), Some(Out::Live { text, .. }) if text == "c d"), "{o:?}");
     }
 
     #[test]
