@@ -48,7 +48,7 @@ def dictate(d, shot=None, stop=True):
 def part_paste(d):
     start(d)
     d.shot('welcome-prompt')
-    d.click(843, 308)
+    d.allow()
     time.sleep(1.5)
     d.shot('welcome')
     dictate(d, 'caption')
@@ -80,7 +80,7 @@ def part_window(d):
     check('declined shortcut is explained', 'shortcuts: None' in log())
     d.keys(ENTER)  # Set shortcut
     time.sleep(2)
-    d.click(843, 308)
+    d.allow()
     time.sleep(1.5)
     check('the button asks again', 'shortcuts: Some' in log())
     again = lambda: subprocess.run([ROOT + '/target/release/spee'], env=d.env, timeout=5)
@@ -110,7 +110,7 @@ def part_window(d):
 
 def part_mic(d):
     start(d)
-    d.click(843, 308)
+    d.allow()
     time.sleep(1.5)
     f = RUN + '/note.txt'
     open(f, 'w').write('')

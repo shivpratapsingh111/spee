@@ -18,7 +18,7 @@ Priorities, highest first: never lose words, no human intervention, feels instan
    - after a tap, 2 s of silence after a complete sentence or 5 s mid-thought. A line runs down first, and speaking cancels it.
 4. **Done.** All the text becomes permanent at once and the strip disappears.
 
-**Cancel** with `Super+Shift+Z` or the Cancel button. Nothing is inserted. The last text, cancelled or not, stays in memory until the next one: open Spee from the app menu to copy it.
+**Cancel** with `Super+Shift+Z` or the cross on the strip. Nothing is inserted. The last text, cancelled or not, stays in memory until the next one: open Spee from the app menu to copy it.
 
 **If the focus moves** while dictating, the live words move along to the newly focused field. Without a field they show in the caption, and the text goes to the app that has the focus at the end. **If you type** while dictating, the words so far become permanent first, then your key arrives, and dictation continues.
 
@@ -70,9 +70,9 @@ From any dictating state:
 
 Every state is drawn, light and dark, in `mockups/states.html`. That page also holds the exact interface text, and it is part of this spec.
 
-- **Layout.** One strip, bottom centre, 476 px wide, 28 px above the edge. As a caption it is 640 px wide with up to three lines; older lines scroll out. It never takes keyboard focus.
+- **Layout.** One strip, bottom centre, 28 px above the edge. While listening it is a pill of 79 × 32 px: seven bars that follow the voice, and a cross that cancels. It grows only when it has something to say. As a caption it is 560 px wide with up to three lines; older lines scroll out. It never takes keyboard focus.
 - **Type.** The system's interface font: 22 px for caption words, 14 to 15 px for the rest.
-- **Glass.** The strip is a drop of glass: round ends, a bright rim that catches the light, a soft shadow and a slightly see-through body. It is 93% solid, or 84% where the desktop blurs what is behind it (KDE), so the weakest text keeps a contrast of at least 4.5 to 1 on any background. With high contrast switched on it is solid with a strong outline.
+- **Glass.** The strip is a drop of glass: round ends, a bright rim that catches the light, a soft shadow and a see-through body. With only the bars on it, it is about half clear. With text it is 90% solid, or 64 to 70% where the desktop blurs what is behind it (KDE). Bars keep a contrast of 3 to 1 and text 4.5 to 1 on any background. With high contrast switched on it is solid with a strong outline.
 - **Colour.** Near-black and near-white only, following the system's light or dark setting. No accent colour.
 - **Provisional words** are underlined in the app (the app draws them), and dimmer with a dotted underline in the caption. Confirmed caption words never move when later ones change.
 - **Voice level.** Five bars driven by the real microphone. Flat means silence.
@@ -252,4 +252,7 @@ Each ends in something you can run. Untested risks come as early as possible.
 - **2026-12-30, KDE strip.** The strip is an unmanaged X11 window on KDE too. It works there, so the layer-shell version was not needed.
 - **2026-12-30, typing on KDE.** Dictated words survive typing at the same time. In Kate the typed letters are lost.
 - **2026-12-30, message before a new start.** If a text could not be inserted, its message is shown even when the shortcut was already pressed again; the new dictation then needs another press. Otherwise the next text could replace the first on the clipboard unseen.
-- **2026-12-30, recovery.** Spee asks for its shortcut again when the desktop's shortcut service restarts, and starts itself again when the screen server does.
+- **2026-12-30, recovery.** Spee starts itself again when the screen server or the desktop's shortcut service was replaced. Asking the new service from the same process was not enough: KDE often accepted the shortcut and then never reported it.
+- **2026-12-30, smaller strip.** After the owner's first real use: a small, clearer pill without shortcut hints. How to finish is said once, in the welcome message.
+- **2026-12-30, apps that ignore live words.** Sublime Text accepts text but silently drops provisional words. An app that shows them moves its text cursor, so when the cursor rests for 0.7 seconds the words go to the caption.
+- **2026-12-30, sound on its way.** Finishing now waits for sound the audio server has not delivered yet, so a slow microphone does not clip the last word.

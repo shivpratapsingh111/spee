@@ -94,6 +94,7 @@ unsafe extern "C" {
     fn pa_stream_set_read_callback(s: *mut c_void, cb: Option<Cb>, data: *mut c_void);
     fn pa_stream_connect_record(s: *mut c_void, dev: *const c_char, attr: *const Attr, flags: c_int) -> c_int;
     fn pa_stream_get_state(s: *mut c_void) -> c_int;
+    fn pa_stream_get_latency(s: *mut c_void, usec: *mut u64, negative: *mut c_int) -> c_int;
     fn pa_stream_disconnect(s: *mut c_void) -> c_int;
     fn pa_stream_unref(s: *mut c_void);
     fn pa_stream_peek(s: *mut c_void, data: *mut *const c_void, n: *mut usize) -> c_int;
@@ -101,6 +102,8 @@ unsafe extern "C" {
 }
 const FLOAT32LE: c_int = 5;
 const NOAUTOSPAWN: c_int = 1;
+/// Keeps the delay between the microphone and us known: INTERPOLATE_TIMING and AUTO_TIMING_UPDATE.
+const TIMING: c_int = 0x2 | 0x8;
 const ADJUST_LATENCY: c_int = 0x2000;
 const CONTEXT_READY: c_int = 4;
 const STREAM_FAILED: c_int = 3;
@@ -199,8 +202,15 @@ impl Pulse {
                 return false;
             }
             pa_stream_set_read_callback(p.stream, Some(on_audio), p.ring as *const Ring as *mut c_void);
-            pa_stream_connect_record(p.stream, null(), &attr, ADJUST_LATENCY) == 0
+            pa_stream_connect_record(p.stream, null(), &attr, ADJUST_LATENCY | TIMING) == 0
         })
+    }
+
+    /// Samples the microphone has heard that have not reached us yet. Large with Bluetooth or on a busy computer.
+    fn behind(&mut self) -> usize {
+        let (mut usec, mut negative) = (0, 0);
+        let known = self.locked(|p| !p.stream.is_null() && unsafe { pa_stream_get_latency(p.stream, &mut usec, &mut negative) } == 0);
+        if known && negative == 0 { usec.min(1_000_000) as usize * RATE / 1_000_000 } else { RATE / 20 }
     }
 
     fn failed(&mut self) -> bool {
@@ -266,6 +276,7 @@ pub fn run(vad: Option<Vad>, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx:
             continue;
         };
         let _ = engine.send(engine::Cmd::Start(id));
+        let since = Instant::now();
         let mut opened = p.open();
         let (mut st, mut pending) = (VadState::new(), Vec::<f32>::new());
         let (mut n, mut speaking, mut ready, mut failing) = (0usize, false, false, false);
@@ -275,6 +286,7 @@ pub fn run(vad: Option<Vad>, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx:
         let mut replaced: Option<Instant> = None;
         // After "finish" while still speaking, a little more is recorded so the last sound is not clipped.
         let mut last: Option<(usize, Instant)> = None;
+        let mut finish = false;
         loop {
             match rx.recv_timeout(Duration::from_millis(10)) {
                 Err(RecvTimeoutError::Timeout) => {}
@@ -288,7 +300,7 @@ pub fn run(vad: Option<Vad>, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx:
                     opened = p.open();
                     failing = false;
                 }
-                Ok(Cmd::Finish) => last = Some((n + if speaking { RATE * 3 / 20 } else { 0 }, Instant::now())),
+                Ok(Cmd::Finish) => finish = true,
                 Ok(Cmd::Abort) => {
                     p.close();
                     let _ = engine.send(engine::Cmd::Abort);
@@ -320,6 +332,13 @@ pub fn run(vad: Option<Vad>, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx:
                 }
                 pending.drain(..done);
             }
+            if std::mem::take(&mut finish) {
+                // What was said before the press may still be on its way.
+                let behind = p.behind();
+                let more = behind + if speaking { RATE * 3 / 20 } else { 0 };
+                crate::debug(|| format!("finishing: {:.1} s heard in {:.1} s, {} ms on the way, speaking {speaking}", n as f32 / RATE as f32, since.elapsed().as_secs_f32(), behind * 1000 / RATE));
+                last = Some((n + more, Instant::now() + Duration::from_millis((more * 1000 / RATE) as u64 + 500)));
+            }
             if asked.elapsed() > Duration::from_millis(250) {
                 asked = Instant::now();
                 p.ask_muted();
@@ -341,7 +360,7 @@ pub fn run(vad: Option<Vad>, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx:
                 send(if ready { In::MicLost } else { In::MicMissing });
             }
             // A microphone that went quiet must not hold up the text.
-            if last.is_some_and(|(l, since)| n >= l || gone || since.elapsed() > Duration::from_millis(500)) {
+            if last.is_some_and(|(l, by)| n >= l || gone || Instant::now() > by) {
                 p.close();
                 buf.clear();
                 p.ring.read(&mut buf);

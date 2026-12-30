@@ -41,6 +41,8 @@ pub enum Msg {
     Pasted(u64, bool),
     /// The screen connection is gone.
     ScreenGone,
+    /// The shortcut portal was replaced.
+    PortalGone,
     Ui(x11rb::protocol::Event),
     /// Opened from the app menu, with the desktop's startup id.
     Open(String),
@@ -269,7 +271,7 @@ fn main() {
     update::watch(tx.clone());
     let mut last_used = Instant::now();
     let busy = power::watch(&session, &tx);
-    let (mut away, mut screen_gone) = (false, false);
+    let (mut away, mut screen_gone, mut portal_gone) = (false, false, false);
     let (ask, asked) = channel::<()>();
     {
         let tx = tx.clone();
@@ -280,8 +282,13 @@ fn main() {
                 let wait = match shortcut::run(&session, &tx, n) {
                     Ok(End::Declined) => None,
                     Ok(End::Lost) => {
-                        failed = 0;
-                        Some(1)
+                        debug(|| "the shortcut portal is gone".into());
+                        // Its release would never arrive.
+                        let _ = tx.send(Msg::key(In::KeyUp));
+                        shortcut::settle(&session);
+                        // KDE often stays silent when the same program asks its new portal again. A new one works.
+                        let _ = tx.send(Msg::PortalGone);
+                        return;
                     }
                     Err(e) => {
                         debug(|| format!("shortcut portal: {e}"));
@@ -389,6 +396,10 @@ fn main() {
             Ok(Msg::ScreenGone) => {
                 screen_gone = true;
                 Some(In::Leaving)
+            }
+            Ok(Msg::PortalGone) => {
+                portal_gone = true;
+                None
             }
             Ok(Msg::Pasted(i, _)) if i != id => None,
             Ok(Msg::Pasted(_, ok)) => {
@@ -512,6 +523,10 @@ fn main() {
                 // The first process starts Spee again, with a new connection.
                 ime.quit();
                 std::process::exit(1);
+            }
+            if portal_gone && !core.key_down() {
+                ime.quit();
+                std::process::exit(install::AGAIN);
             }
         }
         if let Some(u) = &mut ui {

@@ -1,5 +1,6 @@
 #!/bin/bash
 # Inside the container: a hidden plain X11 desktop, then the test given as arguments.
+sleep() { command sleep "$(awk "BEGIN { print $1 * ${SPEE_PACE:-1} }")"; }; export -f sleep
 export XDG_RUNTIME_DIR=/tmp/rt LANG=C.UTF-8 XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 NO_AT_BRIDGE=1 DISPLAY=:7 PULSE_SERVER=unix:/tmp/pulse.sock
 unset WAYLAND_DISPLAY
 mkdir -m 700 $XDG_RUNTIME_DIR

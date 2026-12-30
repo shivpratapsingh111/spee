@@ -8,18 +8,25 @@ pub type Rgb = (u8, u8, u8);
 pub struct Colours {
     pub surface: Rgb,
     pub ink: Rgb,
-    pub dim: Rgb,
     pub line: Rgb,
     pub key: Rgb,
 }
-const LIGHT: Colours = Colours { surface: (255, 255, 255), ink: (0x17, 0x18, 0x1a), dim: (0x5c, 0x60, 0x66), line: (0xb9, 0xbd, 0xc2), key: (0xec, 0xee, 0xf0) };
-const DARK: Colours = Colours { surface: (0x17, 0x18, 0x1a), ink: (0xf5, 0xf5, 0xf3), dim: (0xa9, 0xad, 0xb2), line: (0x50, 0x55, 0x5a), key: (0x2b, 0x2e, 0x32) };
+const LIGHT: Colours = Colours { surface: (255, 255, 255), ink: (0x17, 0x18, 0x1a), line: (0xb9, 0xbd, 0xc2), key: (0xec, 0xee, 0xf0) };
+const DARK: Colours = Colours { surface: (0x17, 0x18, 0x1a), ink: (0xf5, 0xf5, 0xf3), line: (0x50, 0x55, 0x5a), key: (0x2b, 0x2e, 0x32) };
 
 /// Room around the strip for its shadow.
-pub const SHADOW: f32 = 22.0;
-/// How solid the glass is. Without blur behind it, it must hide enough for the words to stay readable on anything.
-const SOLID: (f32, f32) = (0.94, 0.93);
-const SOLID_BLURRED: (f32, f32) = (0.87, 0.84);
+pub const SHADOW: f32 = 14.0;
+/// How solid the glass is, light and dark: clearer with only the bars on it. Whatever is behind, bars keep a contrast of
+/// 3 to 1 and text 4.5 to 1. Where the desktop cannot blur, other text shining through would disturb the words, so that
+/// takes more.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Glass {
+    Clear,
+    Text,
+}
+const CLEAR: (f32, f32) = (0.50, 0.55);
+const TEXT: (f32, f32) = (0.90, 0.90);
+const TEXT_BLURRED: (f32, f32) = (0.64, 0.70);
 
 pub enum Piece<'a> {
     Text(&'a str),
@@ -73,11 +80,10 @@ impl Look {
         Block { lines: starts.len(), buf, line, starts }
     }
 
-    /// Draws lines `from..to` of a block at x, y. Text from byte `loose` on may still change: it is dimmer and has a
-    /// dotted underline.
+    /// Draws lines `from..to` of a block at x, y. Text from byte `loose` on may still change: it has a dotted
+    /// underline.
     pub fn put(&mut self, pix: &mut Pixmap, b: &Block, x: f32, y: f32, ink: Rgb, lines: std::ops::Range<usize>, loose: usize) -> f32 {
         let s = self.scale;
-        let dim = self.colours().dim;
         let (w, h) = (pix.width() as i32, pix.height() as i32);
         let mut widest = 0f32;
         for (n, run) in b.buf.layout_runs().enumerate().filter(|(n, _)| lines.contains(n)) {
@@ -86,7 +92,7 @@ impl Look {
             let first = run.glyphs.first().map_or(0, |g| g.start);
             for g in run.glyphs {
                 let soft = b.starts[n] + g.start - first >= loose;
-                let c = if soft { dim } else { ink };
+                let c = ink;
                 let p = g.physical((x * s, base), 1.0);
                 self.glyphs.with_pixels(&mut self.fonts, p.cache_key, Color::rgb(c.0, c.1, c.2), |gx, gy, col| {
                     let (px, py) = (p.x + gx, p.y + gy);
@@ -104,7 +110,7 @@ impl Look {
                     let step = 4.0 * s;
                     let mut dot = (gx / step).ceil() * step;
                     while dot < end {
-                        fill(pix, dot, base + 5.0 * s, 1.6 * s, 1.6 * s, 0.8 * s, dim);
+                        fill(pix, dot, base + 5.0 * s, 1.6 * s, 1.6 * s, 0.8 * s, ink);
                         dot += step;
                     }
                 }
@@ -163,14 +169,28 @@ impl Look {
         }
     }
 
+    /// The small cross that cancels, around its middle.
+    pub fn cross(&self, pix: &mut Pixmap, x: f32, y: f32, c: Rgb) {
+        let (s, r) = (self.scale, 3.6);
+        let mut p = PathBuilder::new();
+        for d in [r, -r] {
+            p.move_to((x - r) * s, (y - d) * s);
+            p.line_to((x + r) * s, (y + d) * s);
+        }
+        if let Some(p) = p.finish() {
+            let line = Stroke { width: 1.6 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+            pix.stroke_path(&p, &paint(c), &line, Transform::identity(), None);
+        }
+    }
+
     /// Half the height for one row, so the ends are round.
     pub fn radius(h: f32) -> f32 {
         (h / 2.0).min(24.0)
     }
 
     /// The strip's empty surface: a drop of glass with its shadow around it. The size is without the shadow.
-    pub fn panel(&mut self, w: f32, h: f32) -> Pixmap {
-        let key = (w as u32, h as u32, [self.dark, self.blurred, self.plain], self.scale.to_bits());
+    pub fn panel(&mut self, w: f32, h: f32, glass: Glass) -> Pixmap {
+        let key = (w as u32, h as u32, [self.dark, glass == Glass::Text, self.plain], self.scale.to_bits());
         if let Some((k, p)) = &self.glass {
             if *k == key {
                 return p.clone();
@@ -182,10 +202,10 @@ impl Look {
         let (x, y, w, h) = (m, m, w * s, h * s);
         let id = Transform::identity();
         // The shadow: many faint layers, each a little larger, cut out under the glass so it stays clear.
-        let layers = 18;
+        let layers = 12;
         for i in 0..layers {
-            let g = (i as f32 / layers as f32) * 16.0 * s;
-            if let Some(p) = shape(x - g, y - g + 5.0 * s, w + 2.0 * g, h + 2.0 * g, r + g) {
+            let g = (i as f32 / layers as f32) * 10.0 * s;
+            if let Some(p) = shape(x - g, y - g + 3.0 * s, w + 2.0 * g, h + 2.0 * g, r + g) {
                 let t = 1.0 - i as f32 / layers as f32;
                 pix.fill_path(&p, &tint(0.0, 0.0, 0.0, if self.dark { 0.040 } else { 0.022 } * t), FillRule::Winding, id, None);
             }
@@ -194,7 +214,7 @@ impl Look {
         let mut cut = tint(0.0, 0.0, 0.0, 1.0);
         cut.blend_mode = tiny_skia::BlendMode::Clear;
         pix.fill_path(&body, &cut, FillRule::Winding, id, None);
-        let solid = if self.plain { (1.0, 1.0) } else if self.blurred { SOLID_BLURRED } else { SOLID };
+        let solid = if self.plain { (1.0, 1.0) } else if glass == Glass::Clear { CLEAR } else if self.blurred { TEXT_BLURRED } else { TEXT };
         let c = self.colours().surface;
         let f = |v: u8| v as f32 / 255.0;
         pix.fill_path(&body, &tint(f(c.0), f(c.1), f(c.2), if self.dark { solid.1 } else { solid.0 }), FillRule::Winding, id, None);
@@ -206,7 +226,7 @@ impl Look {
             return pix;
         }
         // Light falls in from above and gathers again at the lower edge.
-        let sheen = if self.dark { [0.13, 0.02, 0.0, 0.05] } else { [0.55, 0.10, 0.0, 0.30] };
+        let sheen = if self.dark { [0.07, 0.01, 0.0, 0.03] } else { [0.35, 0.06, 0.0, 0.18] };
         pix.fill_path(&body, &down(y, y + h, &[(0.0, 1.0, sheen[0]), (0.45, 1.0, sheen[1]), (0.55, 1.0, sheen[2]), (1.0, 1.0, sheen[3])]), FillRule::Winding, id, None);
         // The rim: a dark hairline that holds the shape on white, and inside it the bright edge of the glass.
         let hair = Stroke { width: s, ..Default::default() };

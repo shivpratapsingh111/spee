@@ -2,7 +2,7 @@
 //! The strip is an X11 window the window manager does not manage, so it can place itself and never takes the focus.
 
 use crate::core::{Problem, View};
-use crate::draw::{Look, Piece::*, SHADOW};
+use crate::draw::{Glass, Look, Piece::*, SHADOW};
 use crate::{Msg, Setting};
 use std::sync::{mpsc::Sender, Arc};
 use tiny_skia::Pixmap;
@@ -14,10 +14,14 @@ use x11rb::wrapper::ConnectionExt as _;
 
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
-const STRIP: f32 = 476.0;
-/// Space between the glass's round ends and the text.
-const SIDE: f32 = 20.0;
-const CAPTION: f32 = 640.0;
+/// The strip while listening: just high enough for the bars.
+const PILL: f32 = 32.0;
+const BARS: usize = 7;
+/// Space between the glass's round ends and what is on it.
+const SIDE: f32 = 16.0;
+/// Room for the cross at the right end.
+const CROSS: f32 = 24.0;
+const CAPTION: f32 = 560.0;
 const MARGIN: f32 = 28.0;
 const CAPTION_LINES: usize = 3;
 const WINDOW: f32 = 460.0;
@@ -63,7 +67,7 @@ pub struct Ui {
     size: (u16, u16),
     mapped: bool,
     level: f32,
-    drawn: Option<(View, [u8; 5], String, usize)>,
+    drawn: Option<(View, [u8; BARS], String, usize)>,
     cancel_from: f32,
     /// First byte of the caption that is still on show. It only moves on by whole lines, so words stay put.
     caption_from: usize,
@@ -213,7 +217,7 @@ impl Ui {
         let live = matches!(view, View::Listening | View::Held);
         // With reduced motion there are only three levels.
         let level = if self.look.still { (self.level * 2.0).round() / 2.0 } else { self.level };
-        let bars = [0.45, 0.8, 1.0, 0.65, 0.9].map(|w| (3.0 + 17.0 * w * if live { level } else { 0.0 }) as u8);
+        let bars = [0.35, 0.7, 0.5, 1.0, 0.6, 0.85, 0.4].map(|w| (3.0 + 15.0 * w * if live { level } else { 0.0 }) as u8);
         // Without motion the line does not shrink, so there is nothing new to draw either.
         let view = match view {
             View::Countdown(_, n) if self.look.still => View::Countdown(1.0, n),
@@ -288,14 +292,16 @@ impl Ui {
         Ok((m.x as i32, m.y as i32, m.width as i32, m.height as i32))
     }
 
-    fn draw(&mut self, view: View, bars: [u8; 5], (words, sure): (&str, usize)) -> Pixmap {
-        let c = self.look.colours();
-        let (go, stop) = self.keys.clone();
+    fn draw(&mut self, view: View, bars: [u8; BARS], (words, sure): (&str, usize)) -> Pixmap {
+        let ink = self.look.colours().ink;
+        let go = self.keys.0.clone();
         self.cancel_from = 0.0;
         let message = match view {
             View::Welcome => {
-                let mut pix = self.look.panel(STRIP, 44.0);
-                self.look.pieces(&mut pix, &[Text("Press"), Key(&go), Text("and start speaking.")], SHADOW + SIDE, SHADOW + 12.0, c.ink);
+                let p = [Text("Press"), Key(&go), Text("and speak. Press it again to finish.")];
+                let w = self.look.pieces_width(&p) + 2.0 * SIDE;
+                let mut pix = self.look.panel(w, 40.0, Glass::Text);
+                self.look.pieces(&mut pix, &p, SHADOW + SIDE, SHADOW + 10.0, ink);
                 return pix;
             }
             View::Problem(p) => Some(problem(p, &go)),
@@ -303,74 +309,75 @@ impl Ui {
             _ => None,
         };
         if let Some((a, b)) = message {
-            let mut pix = self.look.panel(STRIP, 66.0);
-            self.look.text(&mut pix, a, SHADOW + SIDE, SHADOW + 12.0, 15.0, c.ink, true);
-            self.look.text(&mut pix, &b, SHADOW + SIDE, SHADOW + 34.0, 15.0, c.ink, false);
-            if view == View::Muted {
-                self.cancel(&mut pix, &stop, SHADOW + STRIP - SIDE, SHADOW + 23.0);
+            let cross = if view == View::Muted { CROSS } else { 0.0 };
+            let w = self.look.width(a, 14.0).max(self.look.width(&b, 14.0)) + 1.0 + 2.0 * SIDE + cross;
+            let mut pix = self.look.panel(w, 58.0, Glass::Text);
+            self.look.text(&mut pix, a, SHADOW + SIDE, SHADOW + 9.0, 14.0, ink, true);
+            self.look.text(&mut pix, &b, SHADOW + SIDE, SHADOW + 29.0, 14.0, ink, false);
+            if cross > 0.0 {
+                self.cancel(&mut pix, SHADOW + w, SHADOW + 29.0);
             }
             return pix;
         }
-        let (mut pix, width, top) = if words.is_empty() {
-            (self.look.panel(STRIP, 44.0), STRIP, SHADOW + 12.0)
+        let label = match view {
+            View::StartingMic => "Starting microphone".to_string(),
+            View::Countdown(_, n) if self.look.still => format!("Finishing in {n}"),
+            View::Countdown(..) => "Keep talking to continue".to_string(),
+            View::Finishing => "Finishing".to_string(),
+            _ => String::new(),
+        };
+        let wave = BARS as f32 * 5.0 - 2.0;
+        let (mut pix, width, middle) = if words.is_empty() {
+            let text = if label.is_empty() { 0.0 } else { self.look.width(&label, 13.0) + 10.0 };
+            let w = SIDE + wave + text + CROSS + 6.0;
+            (self.look.panel(w, PILL, if label.is_empty() { Glass::Clear } else { Glass::Text }), w, SHADOW + PILL / 2.0)
         } else {
             self.caption(words, sure)
         };
-        let left = SHADOW + if words.is_empty() { SIDE } else { 22.0 };
+        let left = SHADOW + SIDE;
         for (i, b) in bars.iter().enumerate() {
             let h = *b as f32;
-            self.look.round(&mut pix, left + i as f32 * 5.0, top + 10.0 - h / 2.0, 3.0, h, 1.5, c.ink);
+            self.look.round(&mut pix, left + i as f32 * 5.0, middle - h / 2.0, 3.0, h, 1.5, ink);
         }
-        let left_text;
-        let hint = match view {
-            View::StartingMic => vec![Text("Starting microphone")],
-            View::Held => vec![Text("Release to finish")],
-            View::Countdown(_, n) if self.look.still => {
-                left_text = format!("Finishing in {n}. Keep talking to continue.");
-                vec![Text(&left_text)]
-            }
-            View::Countdown(..) => vec![Text("Finishing. Keep talking to continue.")],
-            View::Finishing => vec![Text("Finishing")],
-            _ => vec![Key(&go), Text("to finish")],
-        };
-        self.look.pieces(&mut pix, &hint, left + 35.0, top, c.dim);
-        self.cancel(&mut pix, &stop, 2.0 * SHADOW + width - left, top);
+        if !label.is_empty() {
+            self.look.text(&mut pix, &label, left + wave + 10.0, middle - 10.0, 13.0, ink, false);
+        }
+        self.cancel(&mut pix, SHADOW + width, middle);
         if let (View::Countdown(share, _), false) = (view, self.look.still) {
             // Kept inside the round ends.
             let h = pix.height() as f32 / self.look.scale - SHADOW;
-            self.look.round(&mut pix, SHADOW + 24.0, h - 6.0, (width - 48.0) * share, 2.5, 1.25, c.ink);
+            self.look.round(&mut pix, SHADOW + 18.0, h - 4.5, (width - 36.0) * share, 2.0, 1.0, ink);
         }
         pix
     }
 
-    /// The Cancel button, ending at `right`.
-    fn cancel(&mut self, pix: &mut Pixmap, stop: &str, right: f32, y: f32) {
-        let p = [Text("Cancel"), Key(stop)];
-        let x = right - self.look.pieces_width(&p);
-        self.look.pieces(pix, &p, x, y, self.look.colours().ink);
-        self.cancel_from = x - 8.0;
+    /// The cross that cancels, in the glass that ends at `right`. All of that end can be clicked.
+    fn cancel(&mut self, pix: &mut Pixmap, right: f32, y: f32) {
+        let x = right - 17.0;
+        self.look.cross(pix, x, y, self.look.colours().ink);
+        self.cancel_from = x - 13.0;
     }
 
     /// The strip grown to hold up to three lines of words.
     fn caption(&mut self, words: &str, sure: usize) -> (Pixmap, f32, f32) {
-        const LINE: f32 = 31.0;
+        const LINE: f32 = 25.0;
         if self.caption_from > sure || !words.is_char_boundary(self.caption_from) {
             self.caption_from = 0;
         }
-        let mut b = self.look.block(&words[self.caption_from..], 22.0, LINE, Some(CAPTION - 44.0));
+        let mut b = self.look.block(&words[self.caption_from..], 17.0, LINE, Some(CAPTION - 2.0 * SIDE));
         if b.lines > CAPTION_LINES {
             let next = self.caption_from + b.starts[b.lines - CAPTION_LINES];
             if next <= sure {
                 self.caption_from = next;
-                b = self.look.block(&words[next..], 22.0, LINE, Some(CAPTION - 44.0));
+                b = self.look.block(&words[next..], 17.0, LINE, Some(CAPTION - 2.0 * SIDE));
             }
         }
         let n = b.lines.clamp(1, CAPTION_LINES);
-        let top = 14.0 + n as f32 * LINE + 8.0;
-        let mut pix = self.look.panel(CAPTION, top + 34.0);
+        let top = 10.0 + n as f32 * LINE;
+        let mut pix = self.look.panel(CAPTION, top + PILL, Glass::Text);
         let loose = sure.saturating_sub(self.caption_from);
-        self.look.put(&mut pix, &b, SHADOW + 22.0, SHADOW + 14.0, self.look.colours().ink, b.lines - n..b.lines, loose);
-        (pix, CAPTION, SHADOW + top)
+        self.look.put(&mut pix, &b, SHADOW + SIDE, SHADOW + 10.0, self.look.colours().ink, b.lines - n..b.lines, loose);
+        (pix, CAPTION, SHADOW + top + PILL / 2.0)
     }
 
     // The window

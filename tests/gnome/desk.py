@@ -123,6 +123,16 @@ class Desk:
             self.input('NotifyPointerButton', GLib.Variant('(ib)', (272, d)))
             time.sleep(0.1)
 
+    def allow(self):
+        """Accepts the shortcut. A slow start can open the overview over the dialog, so it tries again."""
+        for _ in range(8):
+            self.overview(False)
+            self.click(843, 308)
+            time.sleep(1)
+            if 'shortcuts:' in open(RUN + '/spee.log').read():
+                return
+        raise SystemExit('timed out waiting for the shortcut')
+
     def overview(self, on):
         self.call('org.gnome.Shell', '/org/gnome/Shell', 'org.freedesktop.DBus.Properties', 'Set',
                   GLib.Variant('(ssv)', ('org.gnome.Shell', 'OverviewActive', GLib.Variant('b', on))))
@@ -156,7 +166,7 @@ class Desk:
 
 
 def wait(f, s, what):
-    end = time.time() + s
+    end = time.time() + s * float(os.environ.get('SPEE_PACE', 1))
     while time.time() < end:
         try:
             if f():

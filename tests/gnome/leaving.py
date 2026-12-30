@@ -44,7 +44,7 @@ with Desk() as d:
     clip = lambda: subprocess.run(['env', 'GDK_BACKEND=x11', 'python3', ROOT + '/tests/gnome/owner.py', 'print', 'text'], env=d.env, capture_output=True, text=True, timeout=8).stdout.strip()
     s = d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     time.sleep(3)
-    d.click(840, 308)
+    d.allow()
     time.sleep(0.5)
 
     d.keys(SUPER, Z)

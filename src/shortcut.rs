@@ -37,7 +37,8 @@ pub enum End {
     Lost,
 }
 
-/// Asks the desktop for the shortcuts, then reports every press until the user declined or the portal is gone. `n` makes the names of repeated requests unique.
+/// Asks the desktop for the shortcuts, then reports every press until the user declined or the portal is gone. `n`
+/// makes the names of repeated requests unique.
 pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<End> {
     let p = Proxy::new(c, PORTAL, PATH, IFACE)?;
     // One stream for everything, so a portal that ends is noticed in the right order.
@@ -49,6 +50,8 @@ pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<End> {
     ] {
         bus.add_match_rule(rule.as_str().try_into()?)?;
     }
+    let owner = || bus.get_name_owner(PORTAL.try_into().expect("a valid name")).ok();
+    let before = owner();
     let (t1, t2, name_) = (format!("spee{n}a"), format!("spee{n}b"), format!("spee{n}"));
     let opts = Opts::from([("handle_token", t1.as_str().into()), ("session_handle_token", name_.as_str().into())]);
     let a = request(c, &t1, || p.call_method("CreateSession", &(opts,)).map(drop))?;
@@ -75,7 +78,12 @@ pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<End> {
         return Ok(End::Declined);
     }
 
-    for m in zbus::blocking::MessageIterator::from(c) {
+    let messages = zbus::blocking::MessageIterator::from(c);
+    // Replaced while we were asking, so its successor has never heard of our session.
+    if before.is_some() && owner() != before {
+        return Ok(End::Lost);
+    }
+    for m in messages {
         let m = m?;
         let h = m.header();
         let down = match h.member().map(|m| m.as_str()) {
@@ -97,6 +105,22 @@ pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<End> {
         }
     }
     Ok(End::Lost)
+}
+
+/// Waits until the same portal has been there for three seconds, but no longer than half a minute.
+pub fn settle(c: &Connection) {
+    let Ok(bus) = zbus::blocking::fdo::DBusProxy::new(c) else { return };
+    let owner = || bus.get_name_owner(PORTAL.try_into().expect("a valid name")).ok();
+    let (mut last, mut same) = (owner(), 0);
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let now = owner();
+        same = if now.is_some() && now == last { same + 1 } else { 0 };
+        last = now;
+        if same >= 6 {
+            break;
+        }
+    }
 }
 
 /// Desktops describe shortcuts differently: "Press <Shift><Super>z", "Meta+Shift+Z".
