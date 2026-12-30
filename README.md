@@ -6,8 +6,6 @@ Press `Super+Z`, speak, and the text is in the app you were already using. The w
 
 Dictation for Linux that runs on your own computer, in English and 72 other languages. Your voice is never stored and never sent anywhere.
 
-> **Not released yet.** The install commands below work from the first release on. Until then, [build it yourself](#build-it-yourself).
-
 ## Install
 
 For you alone, no password needed. Updates itself:
