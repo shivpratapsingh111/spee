@@ -11,6 +11,8 @@ const WIDTH: f32 = 420.0;
 const HEAD: f32 = 50.0;
 const PAD: f32 = 16.0;
 const ROW: f32 = 44.0;
+/// Room above the first setting and below the last, so the light under the mouse keeps the same distance all round.
+const EDGE: f32 = 4.0;
 const TEXT_LINE: f32 = 22.0;
 const TEXT_LINES: usize = 8;
 /// How long the pages take to change, a switch to turn, and a light to come on under the mouse (s).
@@ -107,8 +109,8 @@ pub struct Window {
     /// changes its size shows half a page until the desktop has followed.
     pub glass: f32,
     tallest: f32,
-    /// Height the page needs.
-    tall: f32,
+    /// Height the page needs, which the glass has at the end of a motion.
+    pub tall: f32,
     /// Something on the page itself is on its way.
     changing: bool,
     /// The desktop asks for less motion.
@@ -415,10 +417,10 @@ impl Window {
     fn row(&mut self, look: &Look, pix: &mut Pixmap, y: f32, h: f32, action: Action) {
         let (x, w) = (SHADOW + PAD, WIDTH - 2.0 * PAD);
         if self.hover == Some(action) {
-            look.wash(pix, x + 7.0, y + 3.0, w - 14.0, h - 6.0, 12.0, self.glow(action, 0.0, 0.07));
+            look.wash(pix, x + 6.0, y + 2.0, w - 12.0, h - 4.0, 10.0, self.glow(action, 0.0, 0.07));
         }
         if self.ringed(action) {
-            look.outline(pix, x + 7.0, y + 3.0, w - 14.0, h - 6.0, 12.0, look.colours().ink, 1.6);
+            look.outline(pix, x + 6.0, y + 2.0, w - 12.0, h - 4.0, 10.0, look.colours().ink, 1.6);
         }
         self.areas.push(Area { x, y, w, h, action });
     }
@@ -468,7 +470,7 @@ impl Window {
         let rows = self.settings();
 
         let settings = HEAD + top + 14.0;
-        let end = settings + rows.len() as f32 * ROW;
+        let end = settings + rows.len() as f32 * ROW + 2.0 * EDGE;
         let tall = (end + 14.0 + 30.0 + PAD).round();
         let mut pix = look.canvas(WIDTH + 2.0 * SHADOW, tall + 2.0 * SHADOW);
 
@@ -489,9 +491,9 @@ impl Window {
             self.button(look, &mut pix, label, right - 12.0, y + top - 42.0, a, true);
         }
 
-        look.card(&mut pix, left, SHADOW + settings, WIDTH - 2.0 * PAD, rows.len() as f32 * ROW);
+        look.card(&mut pix, left, SHADOW + settings, WIDTH - 2.0 * PAD, rows.len() as f32 * ROW + 2.0 * EDGE);
         for (i, (label, action, on)) in rows.into_iter().enumerate() {
-            let y = SHADOW + settings + i as f32 * ROW;
+            let y = SHADOW + settings + EDGE + i as f32 * ROW;
             if i > 0 {
                 look.wash(&mut pix, left + 18.0, y - 0.5, WIDTH - 2.0 * PAD - 36.0, 1.0, 0.0, 0.10);
             }
