@@ -131,6 +131,9 @@ class Desk:
                         '-L', 'module-native-protocol-unix auth-anonymous=1 socket=/p/s',
                         '-L', 'module-null-sink sink_name=voice rate=48000', '-L', 'module-always-sink'], check=True, capture_output=True)
         wait(lambda: self.pactl('set-default-source', 'voice.monitor').returncode == 0, 10, 'PulseAudio')
+        # An idle virtual sink wakes up only every two seconds, unlike a microphone. A second listener keeps it awake.
+        subprocess.run(['docker', 'exec', '-d', '-e', 'PULSE_SERVER=unix:/p/s', 'spee-pulse', 'sh', '-c',
+                        'parec -d voice.monitor --latency-msec=20 > /dev/null'], check=True)
 
     def pactl(self, *a):
         return subprocess.run(['docker', 'exec', '-e', 'PULSE_SERVER=unix:/p/s', 'spee-pulse', 'pactl', *a], capture_output=True, text=True)

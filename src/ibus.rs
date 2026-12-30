@@ -311,6 +311,9 @@ impl Ibus {
         if !f.focused || f.caps & CAN_PREEDIT == 0 || f.shown == s || matches!(f.purpose, PASSWORD | PIN) {
             return;
         }
+        if f.shown.is_empty() && f.cursor {
+            crate::debug(|| "live words in the field".into());
+        }
         f.shown = s.to_string();
         if !f.lifted {
             self.emit("UpdatePreeditText", &(text(s, true), s.chars().count() as u32, !s.is_empty(), 0u32));

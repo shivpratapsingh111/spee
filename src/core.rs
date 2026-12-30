@@ -296,8 +296,8 @@ impl Core {
                 }
             }
             In::PasswordField => {
-                if self.recording() {
-                    self.words.clear();
+                // Only at the start. Later, the words so far must survive a visit to a password field.
+                if self.recording() && self.words.is_empty() {
                     self.problem(now, Problem::Password, out);
                 }
             }
@@ -734,6 +734,9 @@ mod tests {
         let mut s = Sim::listening();
         s.ev(In::PasswordField);
         assert_eq!((s.take(), s.view()), (vec![Out::Abort], View::Problem(Problem::Password)));
+        let mut s = Sim::listening();
+        s.say("keep me").ev(In::PasswordField).tap().ev(In::Final(words("Keep me.")));
+        assert_eq!(s.take(), [Out::Finish, Out::Insert("Keep me. ".into())]);
         let mut s = Sim::listening();
         s.ev(In::ModelDamaged);
         assert_eq!((s.take(), s.view()), (vec![Out::Abort], View::Problem(Problem::ModelDamaged)));

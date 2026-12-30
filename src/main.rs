@@ -100,7 +100,9 @@ fn main() {
     let begin = Instant::now();
     let now = || begin.elapsed().as_secs_f64();
     let mut core = Core::new();
-    let (mut id, mut focus_lost, mut pressed) = (0u64, false, 0.0);
+    let (mut id, mut pressed) = (0u64, 0.0);
+    // The words shown last, for a field that gets the focus later.
+    let mut live = String::new();
     loop {
         // Idle means asleep: no timer runs between dictations.
         let m = if core.idle() && core.view(now()) == View::Hidden {
@@ -136,11 +138,18 @@ fn main() {
             }
             Ok(Msg::Focus(on)) => {
                 debug(|| format!("focus {on}"));
-                focus_lost |= !on;
+                // Terminals lose and regain the focus when a shortcut is pressed, which looks just like switching apps.
+                // Either way the words belong in the field that has the focus now.
+                if on {
+                    ime.show(&live);
+                }
                 None
             }
             Ok(Msg::Password) => Some(In::PasswordField),
-            Ok(Msg::Typed) => Some(In::Typed),
+            Ok(Msg::Typed) => {
+                live.clear();
+                Some(In::Typed)
+            }
             Ok(Msg::Click(x)) => strip.as_ref().is_some_and(|s| s.is_cancel(x)).then_some(In::Cancel),
             Ok(Msg::Expose) => {
                 strip.iter_mut().for_each(|s| s.expose());
@@ -166,7 +175,7 @@ fn main() {
             match &todo[i] {
                 Out::Start => {
                     id += 1;
-                    focus_lost = false;
+                    live.clear();
                     let _ = atx.send(audio::Cmd::Open(id));
                     let ok = ime.attach();
                     debug(|| format!("input method {ok} after {:.0} ms", (now() - pressed) * 1e3));
@@ -177,16 +186,16 @@ fn main() {
                     let _ = atx.send(audio::Cmd::Finish);
                 }
                 Out::Abort => {
+                    live.clear();
                     let _ = atx.send(audio::Cmd::Abort);
                     ime.detach();
                 }
                 Out::Live { text, .. } => {
-                    // After a focus change the words belong to the caption (milestone 2).
-                    if !focus_lost {
-                        ime.show(text);
-                    }
+                    live.clone_from(text);
+                    ime.show(text);
                 }
                 Out::Insert(t) => {
+                    live.clear();
                     let ok = ime.insert(t);
                     if !ok && !clipboard.as_mut().is_some_and(|c| c.set(t.trim_end())) {
                         debug(|| "the clipboard did not take the text".into());
