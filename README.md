@@ -2,7 +2,7 @@
 
 Press `Super+Z`, speak, and the text is in the app you were already using. The words appear while you speak.
 
-Dictation for Linux that runs on your own computer, in English and 74 other languages. Your voice is never stored and never sent anywhere.
+Dictation for Linux that runs on your own computer, in English and 72 other languages. Your voice is never stored and never sent anywhere.
 
 > **Not released yet.** The install commands below work from the first release on. Until then, [build it yourself](#build-it-yourself).
 
