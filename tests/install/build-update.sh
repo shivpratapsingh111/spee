@@ -8,7 +8,7 @@ sign -G -W -p key.pub -s key.sec; sign -G -W -p other.pub -s other.sec
 export SPEE_UPDATE_KEY=$(tail -1 "$O/key.pub") SPEE_UPDATE_FROM=http://127.0.0.1:8099
 for v in 0.1.0 0.1.1; do SPEE_TEST_VERSION=$v tools/cargo.sh build --release --target-dir "target/test-$v" & done 2> /dev/null; wait
 pack() { # version program
-  d=$O/$1/spee; mkdir -p "$d"; cp "$2" "$d/spee"; chmod 755 "$d/spee"; cp -r models packaging/*.desktop "$d/"
+  d=$O/$1/spee; mkdir -p "$d"; cp "$2" "$d/spee"; chmod 755 "$d/spee"; cp -r models packaging/*.desktop "$d/"; tools/icons.sh "$d/icons"
   tar -C "$O/$1" -czf "$O/$1/spee-x86_64.tar.gz" spee; rm -r "$d"; echo "$1" > "$O/$1/version"; (cd "$O/$1"; sha256sum spee-x86_64.tar.gz > SHA256SUMS)
 }
 printf '#!/bin/sh\n[ "$1" = --version ] && echo spee 0.1.2 && exit\nexit 1\n' > "$O/broken"

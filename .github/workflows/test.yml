@@ -23,9 +23,11 @@ jobs:
         run: |
           d=$(mktemp -d); mkdir -p $d/spee dist
           cp -r target/release/spee models packaging/*.desktop $d/spee/
+          tools/icons.sh $d/spee/icons
           tar -C $d -czf dist/spee-$(uname -m).tar.gz spee
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
           SPEE_FROM=file://$PWD/dist sh install.sh
           ~/.local/bin/spee --version
           ~/.local/bin/spee --uninstall
           test ! -e ~/.local/share/spee
+          ! find ~/.local/share/icons -name 'org.spee*' | grep .

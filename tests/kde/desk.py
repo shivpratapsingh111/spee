@@ -105,7 +105,7 @@ FIREFOX = ['firefox-esr', '--no-remote', '--profile', '/tmp/ff']
 def install():
     """What the packages install, for this user."""
     d = os.path.expanduser('~/.local/share/applications'); os.makedirs(d, exist_ok=True)
-    open(d + '/org.spee.Spee.desktop', 'w').write('[Desktop Entry]\nType=Application\nName=Spee\nExec=/s/target/release/spee\nIcon=audio-input-microphone\n')
+    open(d + '/org.spee.Spee.desktop', 'w').write('[Desktop Entry]\nType=Application\nName=Spee\nExec=/s/target/release/spee\nIcon=org.spee.Spee\n')
     open(d + '/org.spee.InputMethod.desktop', 'w').write('[Desktop Entry]\nType=Application\nName=Spee\nExec=/s/target/release/spee --input-method\nX-KDE-Wayland-VirtualKeyboard=true\nNoDisplay=true\n')
 
 

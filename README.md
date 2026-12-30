@@ -1,3 +1,5 @@
+<img src="packaging/icons/128.png" width="96" alt="">
+
 # Spee
 
 Press `Super+Z`, speak, and the text is in the app you were already using. The words appear while you speak.
