@@ -36,7 +36,7 @@ fn load(dir: &Path, l: &Language) -> Result<Models, &'static str> {
 }
 
 fn word(w: tinyasr::Word) -> Word {
-    Word { text: w.text, start: w.start, end: w.end, join: w.join }
+    Word { text: w.text.trim_end().into(), start: w.start, end: w.end, join: w.join }
 }
 
 /// The language to listen in, shared with the main thread. A dictation keeps the one it began with.

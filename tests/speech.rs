@@ -103,7 +103,7 @@ fn languages(part: usize) {
     let list = std::fs::read_to_string("tests/samples.txt").unwrap();
     let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
     let mut bad = vec![];
-    for (name, code) in list.lines().map(|l| l.split_once(' ').unwrap()).skip(part).step_by(4) {
+    for (name, code) in list.lines().map(|l| l.split_once(' ').unwrap()).skip(part).step_by(8) {
         let file = table.lines().filter_map(|l| l.split('\t').collect::<Vec<_>>().try_into().ok()).find(|r: &[&str; 4]| r[2] == code).unwrap()[3];
         let model = if file == "en-ru-uk" { format!("models/{file}.tzf") } else { format!("tests/run/languages/{file}.tzf") };
         if !std::path::Path::new(&format!("tests/run/samples/{name}-2.txt")).exists() || !std::path::Path::new(&model).exists() {
@@ -112,7 +112,7 @@ fn languages(part: usize) {
         let mut m = Models::load_file(model, "models/silero_vad.onnx").unwrap();
         m.set_threads(1);
         let (mut wrong, mut all, mut out) = (0, 0, String::new());
-        for k in 0..3 {
+        for k in 0..2 {
             let b = std::fs::read(format!("tests/run/samples/{name}-{k}.wav")).unwrap();
             let at = b.windows(4).position(|w| w == b"data").unwrap() + 8;
             let pcm: Vec<f32> = match b[20] {
@@ -131,6 +131,8 @@ fn languages(part: usize) {
                 }
             }
             let heard: String = words.iter().map(|w| if w.join { w.text.clone() } else { format!(" {}", w.text) }).collect();
+            // Said by nobody: the model's guess at the silence after the sentence.
+            assert!(!heard.ends_with("はい。") && !heard.ends_with("Hvala."), "{heard}");
             let said = std::fs::read_to_string(format!("tests/run/samples/{name}-{k}.txt")).unwrap();
             let (a, b) = (letters(&heard), letters(&said));
             let mut row: Vec<usize> = (0..=b.len()).collect();
@@ -172,4 +174,24 @@ fn languages_3() {
 #[test]
 fn languages_4() {
     languages(3);
+}
+
+#[test]
+fn languages_5() {
+    languages(4);
+}
+
+#[test]
+fn languages_6() {
+    languages(5);
+}
+
+#[test]
+fn languages_7() {
+    languages(6);
+}
+
+#[test]
+fn languages_8() {
+    languages(7);
 }

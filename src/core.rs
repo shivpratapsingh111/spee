@@ -523,9 +523,14 @@ fn dense(c: char) -> bool {
     matches!(c as u32, 0x0e00..=0x0eff | 0x1000..=0x109f | 0x1780..=0x17ff | 0x3000..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef | 0x20000..=0x3ffff)
 }
 
+/// Chinese and Japanese, which have no spaces even between sentences.
+fn wide(c: char) -> bool {
+    dense(c) && c as u32 >= 0x3000
+}
+
 /// Adds a space, so the next dictation joins on neatly, where the script uses spaces.
 pub fn close(mut s: String) -> String {
-    if !s.ends_with(dense) {
+    if !s.ends_with(wide) {
         s.push(' ');
     }
     s
@@ -561,7 +566,7 @@ fn join(words: &[Word]) -> String {
             s.push_str(&w.text);
             continue;
         }
-        if !s.is_empty() && !w.join && !s.ends_with('\n') {
+        if !s.is_empty() && !w.join && !s.ends_with('\n') && !(s.ends_with(wide) && w.text.starts_with(wide)) {
             s.push(' ');
         }
         s.push_str(&w.text);
@@ -578,12 +583,15 @@ mod tests {
     fn scripts_without_spaces() {
         assert_eq!(close("Hola.".into()), "Hola. ");
         assert_eq!(close("你好。".into()), "你好。");
-        assert_eq!(close("สวัสดี".into()), "สวัสดี");
+        assert_eq!(close("สวัสดี".into()), "สวัสดี ");
         assert_eq!(close("नमस्ते।".into()), "नमस्ते। ");
         assert_eq!((count("And so  my"), count("今天 iPhone 很好。"), count("")), (3, 6, 0));
         assert_eq!(after("And so  my\n\nfellow Americans ", "and so my"), "fellow Americans ");
         assert_eq!(after("今天天气很好。", "今天天"), "气很好。");
         assert_eq!((after("And so", ""), after("And so ", "a b c d")), ("And so", ""));
+        let w = |t: &str, join| Word { text: t.into(), start: 0.0, end: 0.0, join };
+        assert_eq!(join(&[w("你好。", false), w("今", false), w("天", true)]), "你好。今天");
+        assert_eq!(join(&[w("好", false), w("iPhone", false)]), "好 iPhone");
     }
 
     fn words(s: &str) -> Vec<Word> {

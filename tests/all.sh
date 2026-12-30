@@ -8,9 +8,11 @@ docker build -q -t spee-pulse gnome > /dev/null || exit 1
 export PYTHONPATH="$PWD/pace" PYTHONDONTWRITEBYTECODE=1
 export SPEE_PACE=$(python3 -c 'import os; print(os.environ["SPEE_PACE"])'); [ "$SPEE_PACE" = 1.0 ] || { echo "this computer is slow: waits are $SPEE_PACE times as long"; export LONGEST=450; }
 export O; export -f gnome kde
-printf '%s\n' "gnome loop loop.py" "gnome apps apps.py" "gnome live live.py" "gnome blind blind.py" "kde hard" "kde wayland" "gnome paste failures.py paste" "gnome old old.py" "gnome leaving leaving.py" "gnome window failures.py window" "gnome mic failures.py mic" "kde taken" "kde mixed" "kde portal session.sh front" "kde portal session.sh activated" "kde portal session.sh loginact" "kde slow x11.sh" "kde screen x11.sh" "kde plain x11.sh" "kde update x11.sh" "kde plain-ibus x11.sh" |
+printf '%s\n' "gnome loop loop.py" "gnome apps apps.py" "gnome live live.py" "gnome blind blind.py" "kde hard" "kde wayland" "gnome paste failures.py paste" "gnome old old.py" "gnome leaving leaving.py" "gnome window failures.py window" "gnome mic failures.py mic" "gnome settings settings.py look" "kde taken" "kde mixed" "kde portal session.sh front" "kde portal session.sh activated" "kde portal session.sh loginact" "kde slow x11.sh" "kde screen x11.sh" "kde plain x11.sh" "kde update x11.sh" "kde plain-ibus x11.sh" |
   xargs -P "${JOBS:-6}" -I{} bash -c '{}'
 # One at a time: most computers allow 128 file watchers, and without a free one Sublime Text does not notice the add-on.
 for p in button basic edits moves frozen; do gnome sublime-$p sublime.py $p; done
+# Needs tests/fetch-languages.py, once.
+[ -d run/languages ] && { gnome languages settings.py languages & gnome scripts settings.py scripts & wait; }
 grep -hE '^(ok|FAIL|memory)' $O/* | cut -c1-110 | sort | uniq -c | sort -k2
 ! grep -q FAIL $O/* && echo "all passed"

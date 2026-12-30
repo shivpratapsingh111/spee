@@ -19,6 +19,9 @@ def check(name, ok, note=''):
 def plain(s):
     return ''.join(c for c in s.lower() if c.isalpha() or c.isspace()).split()
 
+# Backwards through the window's controls: the first shows the focus, then Quit, then Sublime Text.
+BACK = (LEFTSHIFT, TAB)
+
 
 class Test:
     def __init__(self, d, text='before \nafter\n', at=':1:8'):
@@ -41,14 +44,14 @@ class Test:
         subprocess.run([ROOT + '/target/release/spee'], env=self.d.env, timeout=5)
         time.sleep(1)
         for k in keys:
-            self.d.keys(k)
+            self.d.keys(*k)
             time.sleep(0.3)
         self.d.shot('window')
         self.d.keys(ESC)
         time.sleep(1)
 
     def add(self):
-        self.window(TAB, ENTER)
+        self.window(BACK, BACK, BACK, (ENTER,))
         wait(lambda: os.path.exists(RUN + '/rt/spee-sublime'), 10, 'the add-on')
 
     def begin(self, seconds):
@@ -78,7 +81,9 @@ def part_button(d):
     there = lambda: os.path.exists(RUN + '/rt/spee-sublime')
     subprocess.run([ROOT + '/target/release/spee'], env=d.env, timeout=5)
     time.sleep(1)
-    d.keys(TAB)
+    for _ in range(3):
+        d.keys(*BACK)
+        time.sleep(0.2)
     seen = []
     for on in [True, False] * 8:
         d.keys(ENTER)
@@ -109,7 +114,7 @@ def part_basic(d):
     time.sleep(0.6)
     d.hush()
     check('cancel brings back the selected text', t.saved() == 'before \nafter\n', repr(t.saved()))
-    t.window(TAB, TAB, ENTER)
+    t.window(BACK, BACK, BACK, (ENTER,))
     check('the button removes the add-on', not os.path.exists(t.packages + '/Spee') and not os.path.exists(RUN + '/rt/spee-sublime'))
 
 

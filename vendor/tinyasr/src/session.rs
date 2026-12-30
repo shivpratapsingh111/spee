@@ -351,6 +351,13 @@ impl<'m> Session<'m> {
         if b * FR - self.open0 < SR / 5 {
             return;
         }
+        // Spee: after a sentence, a rest in which neither the voice detection nor the stream heard anything stays empty.
+        // Some models write a polite word on such silence ("はい。", "Hvala.")
+        let heard = |s: &Self| s.frames(s.open0 / FR, b).1.contains(&true) || s.stream_words().iter().any(|w| w.t * SR as f64 >= s.open0 as f64);
+        if final_pass && !self.last_frozen.is_empty() && !heard(self) {
+            self.open.clear();
+            return;
+        }
         let (x, map) = {
             let (fr, v) = self.frames(a, b);
             compress(fr, v, a)
