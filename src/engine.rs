@@ -22,7 +22,8 @@ fn load(dir: &Path) -> Result<Models, &'static str> {
     let mut m = Models::load_file(dir.join("en-ru-uk.tzf"), dir.join("silero_vad.onnx"))?;
     m.set_para_file(Some(&dir.join("tinypar.tpar")))?;
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    m.set_threads((cores / 2).clamp(1, 4));
+    // Half, because many count twice, but both of only two.
+    m.set_threads((cores / 2).clamp(cores.min(2), 4));
     Ok(m)
 }
 

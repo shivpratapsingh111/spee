@@ -3,5 +3,5 @@
 cd "$(dirname "$0")"; R=$(cd ../..; pwd); O=$R/tests/run/kde-${1%.py}
 docker image inspect spee-kde >/dev/null 2>&1 || docker build -t spee-kde . || exit 1
 rm -rf "$O"; mkdir -p "$O"
-exec timeout 120 docker run --rm --init --shm-size 1g --device /dev/dri/renderD128 --group-add "$(stat -c %g /dev/dri/renderD128)" \
+exec timeout 120 docker run --rm $LIMIT --init --shm-size 1g --device /dev/dri/renderD128 --group-add "$(stat -c %g /dev/dri/renderD128)" \
   -v "$PWD:/t:ro" -v "$R:/s:ro" -v "$R/tests/fixtures:/f:ro" -v "$O:/out" spee-kde bash "/t/${SESSION:-session.sh}" "/t/$1"
