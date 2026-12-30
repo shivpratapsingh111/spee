@@ -4,9 +4,9 @@
 use crate::{core::In, engine, Msg};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tinyasr::{Vad, VadState};
 
 const RATE: usize = 16_000;
@@ -58,6 +58,21 @@ struct Attr {
     minreq: u32,
     fragsize: u32,
 }
+/// The start of pa_source_info, up to the field we need.
+#[repr(C)]
+struct SourceInfo {
+    name: *const c_char,
+    index: u32,
+    description: *const c_char,
+    spec: Spec,
+    map_channels: u8,
+    map: [c_int; 32],
+    owner: u32,
+    volume_channels: u8,
+    volume: [u32; 32],
+    mute: c_int,
+}
+type InfoCb = extern "C" fn(*mut c_void, *const SourceInfo, c_int, *mut c_void);
 type Cb = extern "C" fn(*mut c_void, usize, *mut c_void);
 
 #[link(name = "pulse")]
@@ -72,6 +87,9 @@ unsafe extern "C" {
     fn pa_context_get_state(c: *mut c_void) -> c_int;
     fn pa_context_disconnect(c: *mut c_void);
     fn pa_context_unref(c: *mut c_void);
+    fn pa_context_get_source_info_by_name(c: *mut c_void, name: *const c_char, cb: InfoCb, data: *mut c_void) -> *mut c_void;
+    fn pa_operation_unref(o: *mut c_void);
+    fn pa_stream_get_device_name(s: *mut c_void) -> *const c_char;
     fn pa_stream_new(c: *mut c_void, name: *const c_char, spec: *const Spec, map: *const c_void) -> *mut c_void;
     fn pa_stream_set_read_callback(s: *mut c_void, cb: Option<Cb>, data: *mut c_void);
     fn pa_stream_connect_record(s: *mut c_void, dev: *const c_char, attr: *const Attr, flags: c_int) -> c_int;
@@ -106,11 +124,21 @@ extern "C" fn on_audio(s: *mut c_void, _: usize, ring: *mut c_void) {
     }
 }
 
+extern "C" fn on_source(_: *mut c_void, info: *const SourceInfo, _: c_int, muted: *mut c_void) {
+    // SAFETY: `muted` is the leaked flag; `info` is valid during the call, or null at the end of the list.
+    unsafe {
+        if let Some(i) = info.as_ref() {
+            (*(muted as *const AtomicBool)).store(i.mute != 0, Relaxed);
+        }
+    }
+}
+
 struct Pulse {
     main: *mut c_void,
     context: *mut c_void,
     stream: *mut c_void,
     ring: &'static Ring,
+    muted: &'static AtomicBool,
 }
 
 impl Pulse {
@@ -119,7 +147,7 @@ impl Pulse {
         unsafe {
             let main = pa_threaded_mainloop_new();
             assert!(!main.is_null() && pa_threaded_mainloop_start(main) == 0, "no audio thread");
-            Pulse { main, context: null_mut(), stream: null_mut(), ring: Box::leak(Box::new(Ring::new())) }
+            Pulse { main, context: null_mut(), stream: null_mut(), ring: Box::leak(Box::new(Ring::new())), muted: Box::leak(Box::default()) }
         }
     }
 
@@ -161,6 +189,7 @@ impl Pulse {
             return false;
         }
         self.ring.read(&mut Vec::new());
+        self.muted.store(false, Relaxed);
         self.locked(|p| unsafe {
             let spec = Spec { format: FLOAT32LE, rate: RATE as u32, channels: 1 };
             let any = u32::MAX;
@@ -176,6 +205,19 @@ impl Pulse {
 
     fn failed(&mut self) -> bool {
         self.locked(|p| p.stream.is_null() || unsafe { pa_stream_get_state(p.stream) } >= STREAM_FAILED)
+    }
+
+    /// Asks the server whether this microphone is muted. The answer lands in `muted` a moment later.
+    fn ask_muted(&mut self) {
+        self.locked(|p| unsafe {
+            if !p.stream.is_null() && pa_stream_get_state(p.stream) == 2 {
+                let name = pa_stream_get_device_name(p.stream);
+                let o = pa_context_get_source_info_by_name(p.context, name, on_source, p.muted as *const AtomicBool as *mut c_void);
+                if !o.is_null() {
+                    pa_operation_unref(o);
+                }
+            }
+        })
     }
 
     fn close(&mut self) {
@@ -199,7 +241,7 @@ pub enum Cmd {
 
 /// The listener thread: reads the microphone, finds speech and silence, and passes the audio on. It is separate from
 /// recognition, so the countdown and the level stay right on a computer that cannot keep up.
-pub fn run(vad: Vad, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx: Sender<Msg>) {
+pub fn run(vad: Option<Vad>, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx: Sender<Msg>) {
     let mut p = Pulse::new();
     p.connect();
     let mut buf = Vec::new();
@@ -212,11 +254,18 @@ pub fn run(vad: Vad, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx: Sender<
             }
         };
         let send = |e: In| tx.send(Msg::Dictation(id, e)).ok();
+        let Some(vad) = &vad else {
+            send(In::ModelDamaged);
+            continue;
+        };
         let _ = engine.send(engine::Cmd::Start(id));
         let mut opened = p.open();
         let (mut st, mut pending) = (VadState::new(), Vec::<f32>::new());
         let (mut n, mut speaking, mut ready, mut failing) = (0usize, false, false, false);
         let (mut all_zero, mut muted) = (true, false);
+        let mut asked = Instant::now() - Duration::from_secs(1);
+        // When a disconnected microphone was replaced by the new default one.
+        let mut replaced: Option<Instant> = None;
         // After "finish" while still speaking, a little more is recorded so the last sound is not clipped.
         let mut last: Option<usize> = None;
         loop {
@@ -244,10 +293,7 @@ pub fn run(vad: Vad, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx: Sender<
                 n += buf.len();
                 // Only silence from the very beginning means muted: noise filters also send zeros between words.
                 all_zero &= buf.iter().all(|x| *x == 0.0);
-                if muted != (all_zero && n > RATE) {
-                    muted = !muted;
-                    send(In::MicMuted(muted));
-                }
+                replaced = None;
                 pending.extend_from_slice(&buf);
                 let _ = engine.send(engine::Cmd::Audio(buf.clone()));
                 let mut done = 0;
@@ -261,8 +307,23 @@ pub fn run(vad: Vad, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx: Sender<
                 }
                 pending.drain(..done);
             }
-            let gone = !opened || p.failed();
-            if gone && !failing && last.is_none() {
+            if asked.elapsed() > Duration::from_millis(250) {
+                asked = Instant::now();
+                p.ask_muted();
+            }
+            if ready && muted != (p.muted.load(Relaxed) || all_zero && n > RATE) {
+                muted = !muted;
+                send(In::MicMuted(muted));
+            }
+            let mut gone = !opened || p.failed();
+            if gone && ready && !failing && last.is_none() && replaced.is_none() {
+                crate::debug(|| "microphone gone, trying the default one".into());
+                replaced = Some(Instant::now());
+                opened = p.open();
+                gone = !opened;
+            }
+            let silent = replaced.is_some_and(|t| t.elapsed() > Duration::from_millis(1500));
+            if (gone || silent) && !failing && last.is_none() {
                 failing = true;
                 send(if ready { In::MicLost } else { In::MicMissing });
             }

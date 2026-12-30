@@ -38,7 +38,7 @@ with Desk() as d:
         check(f'live words, dictation {i + 1}', log().count('live words in the field') > n, f'({flicker} focus flickers)')
         d.keys(SUPER, LEFTSHIFT, Z)
         time.sleep(0.4)
-        subprocess.run(['docker', 'exec', 'spee-pulse', 'pkill', 'paplay'], capture_output=True)
+        d.hush()
     # Switch to the editor while speaking: the words move there.
     d.keys(SUPER, Z)
     time.sleep(0.4)
