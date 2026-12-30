@@ -9,7 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 # Every test process gets its own session, so tests can run side by side.
 RUN = ROOT + '/tests/run/' + os.environ.get('SPEE_RUN', 'one')
 PULSE = 'spee-pulse-' + os.environ.get('SPEE_RUN', 'one')
-LEFTCTRL, LEFTSHIFT, LEFTALT, SUPER, Z, TAB, ENTER = 29, 42, 56, 125, 44, 15, 28
+LEFTCTRL, LEFTSHIFT, LEFTALT, SUPER, Z, TAB, ENTER, S = 29, 42, 56, 125, 44, 15, 28, 31
 
 START = '''
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
@@ -52,7 +52,7 @@ class Desk:
         flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
         self.bus = Gio.DBusConnection.new_for_address_sync(e['DBUS_SESSION_BUS_ADDRESS'], flags, None, None)
         # The screenshot service answers only to known names.
-        Gio.bus_own_name_on_connection(self.bus, 'org.gnome.SettingsDaemon.MediaKeys', 0, None, None)
+        self.media = Gio.bus_own_name_on_connection(self.bus, 'org.gnome.SettingsDaemon.MediaKeys', 0, None, None)
         wait(lambda: self.has('org.gnome.Shell.Screenshot'), 20, 'GNOME Shell')
         r = 'org.gnome.Mutter.RemoteDesktop'
         self.rd = self.call(r, '/org/gnome/Mutter/RemoteDesktop', r, 'CreateSession')[0]

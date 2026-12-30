@@ -68,7 +68,7 @@ pub fn gnome(tx: &Sender<Msg>) -> bool {
     for (path, name, keys, command) in &ours {
         let at = format!("{LIST}.custom-keybinding:{path}");
         for (k, v) in [("name", *name), ("binding", *keys), ("command", command.as_str())] {
-            if gsettings(&["set", &at, k, v]).is_none() {
+            if gsettings(&["set", &at, k, &format!("{v:?}")]).is_none() {
                 return false;
             }
         }
@@ -83,6 +83,9 @@ pub fn gnome(tx: &Sender<Msg>) -> bool {
 
 /// Removes them again.
 pub fn remove_gnome() {
+    if !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("GNOME")) {
+        return;
+    }
     let Some(list) = gsettings(&["get", LIST, "custom-keybindings"]) else { return };
     if !list.contains(AT) {
         return;

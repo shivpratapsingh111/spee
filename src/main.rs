@@ -284,6 +284,7 @@ fn main() {
             }
             Ok(Msg::Stop) => {
                 ime.quit();
+                oldkeys::remove_gnome();
                 return;
             }
             Ok(Msg::Ui(e)) => match ui.as_mut().and_then(|u| u.event(&e)) {
@@ -302,6 +303,7 @@ fn main() {
                 }
                 Some(Action::Quit) => {
                     ime.quit();
+                oldkeys::remove_gnome();
                     return;
                 }
                 None => None,

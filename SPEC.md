@@ -240,3 +240,7 @@ Each ends in something you can run. Untested risks come as early as possible.
 - **2026-12-30, pasting without a prompt.** On GNOME, Spee pastes into older X11 apps without any permission. The remote control permission is therefore not requested on GNOME: a Wayland app without input method support looks the same as no text field at all, so asking would interrupt people who only forgot to click a field. There the text goes to the clipboard, with the message.
 - **2026-12-30, clipboard histories.** Text that is only on the clipboard for pasting carries the mark that asks clipboard histories to skip it. The old clipboard is restored in all its formats, pictures included.
 - **2026-12-30, one empty file.** `~/.local/state/spee/started` remembers that the first-start hint was shown.
+- **2026-12-30, KDE's helper.** KDE notices the setting only while it is running, so Spee repeats it until the helper reports. When Spee ends, the setting is empty again.
+- **2026-12-30, X11 while holding.** X11 takes the keyboard focus from the app while the shortcut is held, so there the words show in the caption. After a tap they show in the field.
+- **2026-12-30, older GNOME.** Before GNOME 48 Spee adds two custom shortcuts, which only know taps, and removes them when it ends.
+- **2026-12-30, one more file.** Where KDE's input method setting is taken by another program, `~/.local/state/spee/paste-permission` keeps the desktop's token, so the question comes only once.

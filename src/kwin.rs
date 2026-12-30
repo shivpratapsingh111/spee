@@ -6,7 +6,9 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc::Sender, Arc, Mutex};
+use std::time::Duration;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::{event_created_child, Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::input_method::zv1::client::zwp_input_method_context_v1::{self as context, ZwpInputMethodContextV1 as Context};
@@ -95,6 +97,29 @@ pub struct Kwin {
     tx: Sender<Msg>,
     /// Whether we turned the setting on, and so must turn it off again.
     ours: bool,
+    alive: Arc<AtomicBool>,
+}
+
+/// Held while the setting is being changed.
+static CHANGING: Mutex<()> = Mutex::new(());
+
+/// KDE only starts the helper when it notices the setting change, and it misses that while it is still starting.
+/// So the setting is turned off and on again until the helper reports.
+fn insist(entry: PathBuf, alive: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        for wait in [2, 3, 5, 10, 20, 40] {
+            std::thread::sleep(Duration::from_secs(wait));
+            let _guard = CHANGING.lock().unwrap();
+            // Somebody else's setting is theirs.
+            if alive.load(Relaxed) || !setting("kreadconfig6", &[]).is_some_and(|s| s.ends_with(ENTRY)) {
+                return;
+            }
+            crate::debug(|| "kde: no helper yet, asking again".into());
+            setting("kwriteconfig6", &["--notify", "--delete", ""]);
+            std::thread::sleep(Duration::from_millis(300));
+            setting("kwriteconfig6", &["--notify", &entry.to_string_lossy()]);
+        }
+    });
 }
 
 /// Runs a KDE settings tool; both have the same arguments.
@@ -130,7 +155,11 @@ impl Kwin {
             _ => false,
         };
         crate::debug(|| format!("kde: setting was {now:?}, ours {ours}"));
-        Kwin { f: Arc::default(), conn: None, tx, ours }
+        let alive = Arc::new(AtomicBool::new(false));
+        if let (true, Some(e)) = (ours, entry()) {
+            insist(e, alive.clone());
+        }
+        Kwin { f: Arc::default(), conn: None, tx, ours, alive }
     }
 
     /// The helper delivered KDE's connection.
@@ -141,10 +170,16 @@ impl Kwin {
             c.display().get_registry(&q.handle(), ());
             let mut s = State { f: self.f.clone(), tx: self.tx.clone() };
             q.roundtrip(&mut s)?;
+            self.alive.store(true, Relaxed);
+            let alive = self.alive.clone();
             std::thread::spawn(move || {
                 while q.blocking_dispatch(&mut s).is_ok() {}
                 *s.f.lock().unwrap() = Field::default();
                 let _ = s.tx.send(Msg::Focus(false));
+                alive.store(false, Relaxed);
+                if let Some(e) = entry() {
+                    insist(e, alive);
+                }
             });
             Ok(c)
         })();
@@ -156,7 +191,7 @@ impl Kwin {
         if self.password() {
             let _ = self.tx.send(Msg::Password);
         }
-        self.ours && self.conn.is_some()
+        self.ours && self.alive.load(Relaxed)
     }
 
     fn flush(&self) {
@@ -210,6 +245,8 @@ impl Kwin {
 
     /// Puts the KDE setting back.
     pub fn quit(&self) {
+        // Never given back: nothing may change the setting after this.
+        std::mem::forget(CHANGING.lock());
         if self.ours && setting("kreadconfig6", &[]).is_some_and(|s| s.ends_with(ENTRY)) {
             setting("kwriteconfig6", &["--notify", "--delete", ""]);
         }
