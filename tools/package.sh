@@ -36,11 +36,11 @@ Architecture: $deb
 Maintainer: Spee <https://github.com/shivpratapsingh111/spee/issues>
 Installed-Size: $(du -sk "$p/usr" | cut -f1)
 Depends: libc6 (>= 2.35), libpulse0, libfontconfig1 | fontconfig
-Recommends: ibus
+Recommends: ibus, curl | wget
 Section: utils
 Priority: optional
 Homepage: https://github.com/shivpratapsingh111/spee
-Description: On-device English dictation
+Description: On-device dictation in English and many other languages
  Press Super+Z, speak, and the text is in the app you were already using.
  Speech never leaves the computer.
 C

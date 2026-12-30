@@ -236,6 +236,7 @@ impl Window {
             return;
         }
         let Some(at) = self.rows().iter().enumerate().filter(|(_, r)| matches!(r, Row::Of(_))).nth(self.focus).map(|(i, _)| i) else { return };
+        // The window grows downwards from where the settings were, in the middle of the screen.
         let fits = self.lines.1.max(1);
         // The first one brings its title along.
         self.scroll = if at <= 1 { 0 } else { self.scroll.clamp((at + 1).saturating_sub(fits), at) };
@@ -404,7 +405,7 @@ impl Window {
         let c = look.colours();
         let soft = look.soft();
         let (left, right, inner) = (SHADOW + PAD, SHADOW + WIDTH - PAD, WIDTH - 2.0 * PAD);
-        let fits = (((self.room - 220.0) / ROW) as usize).clamp(4, 9);
+        let fits = (((self.room / 2.0 + 16.0) / ROW) as usize).clamp(4, 9);
         let list = HEAD + 46.0;
         let mut pix = look.panel(WIDTH, list + fits as f32 * ROW + PAD, Glass::Window);
         // The search field.

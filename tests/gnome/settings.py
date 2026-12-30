@@ -230,7 +230,62 @@ def part_scripts(d):
         check(f'{code} is written', same(got, said) and got.endswith(' ') == (code != 'zh-Hans'), repr(got))
 
 
-PARTS = {'look': part_look, 'languages': part_languages, 'scripts': part_scripts}
+
+def part_mouse(d):
+    """The window is 420 wide and in the middle of the 1280 by 800 screen, below the 32 of GNOME's bar."""
+    t = Test(d)
+    t.open()
+    f = RUN + '/home/.config/autostart/org.spee.Spee.desktop'
+    d.shot('mouse-0')
+    import cairo
+    def edges(n):
+        """Left and top of the window: its light glass on the dark desktop."""
+        i = cairo.ImageSurface.create_from_png(f'{RUN}/{n}.png'); b, w = i.get_data(), i.get_stride()
+        light = lambda x, y: min(b[y * w + x * 4:y * w + x * 4 + 3]) > 200
+        y = next(y for y in range(40, 700) if sum(light(x, y) for x in range(1280)) > 300)
+        return next(x for x in range(1280) if light(x, y + 60)), y
+    x, y = edges('mouse-0')
+    d.click(x + 350, y + 170)
+    time.sleep(0.4)
+    check('a click on the switch', os.path.exists(f), (x, y))
+    d.click(x + 100, y + 125)
+    time.sleep(0.4)
+    d.shot('mouse-list')
+    x, y = edges('mouse-list')
+    d.click(x + 100, y + 208)
+    time.sleep(0.6)
+    d.shot('mouse-russian')
+    check('a click on a language', t.chosen() == 'ru', t.chosen())
+    d.click(x + 25, y + 25)
+    time.sleep(0.4)
+    d.shot('mouse-1')
+    x, y = edges('mouse-1')
+    d.move(-5000, 5000)
+    d.move(x + 100, y + 25 - 799)
+    time.sleep(0.3)
+    b = lambda on: d.input('NotifyPointerButton', GLib.Variant('(ib)', (272, on)))
+    b(True)
+    time.sleep(0.3)
+    for _ in range(10):
+        d.move(-15, 10)
+        time.sleep(0.03)
+    b(False)
+    time.sleep(0.4)
+    d.shot('mouse-2')
+    x2, y2 = edges('mouse-2')
+    check('the window can be dragged by its head', x2 < x - 100 and y2 > y + 60, (x, y, x2, y2))
+    d.click(x2 + 395, y2 + 25)
+    time.sleep(0.5)
+    d.shot('mouse-3')
+    try:
+        edges('mouse-3')
+        gone = False
+    except StopIteration:
+        gone = True
+    check('the cross closes it', gone and t.p.poll() is None)
+
+
+PARTS = {'mouse': part_mouse, 'look': part_look, 'languages': part_languages, 'scripts': part_scripts}
 for n in sys.argv[1:] or PARTS:
     with Desk() as d:
         PARTS[n](d)

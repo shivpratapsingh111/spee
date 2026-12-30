@@ -3,7 +3,7 @@ name = "spee"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "On-device English dictation for Linux"
+description = "On-device dictation for Linux"
 publish = false
 
 [workspace]
