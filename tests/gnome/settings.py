@@ -287,8 +287,52 @@ def part_mouse(d):
     check('the cross closes it', gone and t.p.poll() is None)
 
 
-PARTS = {'mouse': part_mouse, 'look': part_look, 'languages': part_languages, 'scripts': part_scripts}
-for n in sys.argv[1:] or PARTS:
+
+def part_cross(d):
+    """The cross on the strip: it stays under the mouse when the strip grows at a pause, and only a click on it cancels."""
+    t = Test(d)
+    time.sleep(5)
+    f = RUN + '/note.txt'
+    open(f, 'w').write('')
+    d.run(['gnome-text-editor', '-s', f], 'editor')
+    time.sleep(3)
+    button = lambda on: d.input('NotifyPointerButton', GLib.Variant('(ib)', (272, on)))
+    over = lambda: d.move(-5000, 5000) or d.move(667, -52)
+
+    def speak():
+        d.keys(SUPER, Z)
+        time.sleep(0.4)
+        d.say('jfk.wav')
+        time.sleep(2.2)
+        d.hush()
+        over()
+
+    speak()
+    d.shot('cross')
+    time.sleep(1.2)
+    d.shot('cross-pause')
+    button(True)
+    time.sleep(0.1)
+    d.shot('cross-held')
+    d.move(-300, -100)
+    button(False)
+    time.sleep(3.5)
+    d.keys(LEFTCTRL, S)
+    time.sleep(0.6)
+    check('letting go elsewhere does not cancel', 'my fellow' in open(f).read(), open(f).read())
+    open(f, 'w').write('')
+    n = t.log().count('inserted')
+    speak()
+    time.sleep(1.2)
+    button(True)
+    button(False)
+    time.sleep(4)
+    check('a click on the cross cancels, also after the strip grew', t.log().count('inserted') == n)
+
+
+PARTS = {'cross': part_cross, 'mouse': part_mouse, 'look': part_look, 'languages': part_languages, 'scripts': part_scripts}
+for n in (sys.argv[1:] or PARTS) if __name__ == "__main__" else ():
     with Desk() as d:
         PARTS[n](d)
-sys.exit(bad > 0)
+if __name__ == "__main__":
+    sys.exit(bad > 0)

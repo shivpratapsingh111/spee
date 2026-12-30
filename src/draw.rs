@@ -237,16 +237,21 @@ impl Look {
         }
     }
 
-    /// The small cross that cancels, around its middle.
+    /// The small cross that cancels or closes, around its middle.
     pub fn cross(&self, pix: &mut Pixmap, x: f32, y: f32, c: Rgb) {
-        let (s, r) = (self.scale, 3.6);
+        self.cross_of(pix, x, y, 3.6, c);
+    }
+
+    /// A cross with arms of length `r`.
+    pub fn cross_of(&self, pix: &mut Pixmap, x: f32, y: f32, r: f32, c: Rgb) {
+        let s = self.scale;
         let mut p = PathBuilder::new();
         for d in [r, -r] {
             p.move_to((x - r) * s, (y - d) * s);
             p.line_to((x + r) * s, (y + d) * s);
         }
         if let Some(p) = p.finish() {
-            let line = Stroke { width: 1.6 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+            let line = Stroke { width: 0.45 * r * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
             pix.stroke_path(&p, &paint(c), &line, Transform::identity(), None);
         }
     }

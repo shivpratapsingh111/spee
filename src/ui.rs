@@ -17,18 +17,23 @@ use x11rb::wrapper::ConnectionExt as _;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// The strip while listening: just high enough for the bars.
-const PILL: f32 = 32.0;
+const PILL: f32 = 40.0;
 const BARS: usize = 7;
+/// Width of a bar, and from one to the next.
+const BAR: f32 = 3.5;
+const STEP: f32 = 6.0;
 /// Space between the glass's round ends and what is on it.
-const SIDE: f32 = 16.0;
+const SIDE: f32 = 18.0;
 /// Room for the cross at the right end.
-const CROSS: f32 = 24.0;
+const CROSS: f32 = 32.0;
 const CAPTION: f32 = 560.0;
 const MARGIN: f32 = 28.0;
 const CAPTION_LINES: usize = 3;
 /// How long the strip takes to come and to go (s).
 const COME: f32 = 0.2;
 const GO: f32 = 0.16;
+/// How long the cross takes to light up under the mouse (s).
+const GLOW: f32 = 0.14;
 
 struct Open {
     id: Window,
@@ -36,6 +41,8 @@ struct Open {
     size: (u16, u16),
     /// Height of the glass in it.
     glass: u16,
+    /// Height the desktop was told, which leaves out the empty room below the glass.
+    told: u16,
     /// Where it opens.
     at: (i32, i32),
     in_it: window::Window,
@@ -50,10 +57,17 @@ pub struct Ui {
     /// The shortcuts as the user set them.
     pub keys: (String, String),
     size: (u16, u16),
+    /// Where it ends on the screen.
+    right: i32,
     mapped: bool,
     level: f32,
     drawn: Option<(View, [u8; BARS], String, usize)>,
     cancel_from: f32,
+    /// The mouse is on the strip's cross since, and holds it down.
+    over: Option<Instant>,
+    held: bool,
+    /// The cross was still lighting up in the last picture.
+    glowing: bool,
     /// First byte of the caption that is still on show. It only moves on by whole lines, so words stay put.
     caption_from: usize,
     /// When the strip came, until it is in place, and when it began to go.
@@ -87,7 +101,7 @@ impl Ui {
             .colormap(map)
             .border_pixel(0)
             .background_pixel(0)
-            .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_RELEASE);
+            .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION | EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW);
         x.create_window(32, strip, screen.root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, visual, &aux)?;
         x.change_property8(PropMode::REPLACE, strip, AtomEnum::WM_NAME, AtomEnum::STRING, b"Spee")?;
         x.change_property8(PropMode::REPLACE, strip, AtomEnum::WM_CLASS, AtomEnum::STRING, b"spee\0Spee\0")?;
@@ -116,10 +130,14 @@ impl Ui {
             look,
             keys: ("Super+Z".into(), "Super+Shift+Z".into()),
             size: (1, 1),
+            right: 0,
             mapped: false,
             level: 0.0,
             drawn: None,
             cancel_from: 0.0,
+            over: None,
+            held: false,
+            glowing: false,
             caption_from: 0,
             coming: None,
             going: None,
@@ -157,7 +175,27 @@ impl Ui {
         let scale = self.look.scale;
         match e {
             Event::ButtonRelease(b) if b.event == self.strip && b.detail == 1 => {
-                (self.cancel_from > 0.0 && b.event_x as f32 >= self.cancel_from * scale).then_some(Action::Cancel)
+                self.point((b.event_x, b.event_y), false);
+                self.over.map(|_| Action::Cancel)
+            }
+            Event::ButtonPress(b) if b.event == self.strip => {
+                self.point((b.event_x, b.event_y), b.detail == 1);
+                None
+            }
+            Event::MotionNotify(m) if m.event == self.strip => {
+                self.point((m.event_x, m.event_y), self.held);
+                None
+            }
+            Event::EnterNotify(m) if m.event == self.strip => {
+                self.point((m.event_x, m.event_y), self.held);
+                None
+            }
+            Event::LeaveNotify(m) if m.event == self.strip => {
+                // A press also reports this, although the mouse is still there. While it is held, its moves tell.
+                if m.mode == NotifyMode::NORMAL && !self.held {
+                    self.point((-1, -1), false);
+                }
+                None
             }
             Event::Expose(x) if x.window == self.strip => {
                 self.drawn = None;
@@ -201,13 +239,25 @@ impl Ui {
         }
     }
 
+    /// The mouse is at this place on the strip, or outside it.
+    fn point(&mut self, (x, y): (i16, i16), held: bool) {
+        let inside = (0..self.size.0 as i16).contains(&x) && (0..self.size.1 as i16).contains(&y);
+        let on = inside && self.cancel_from > 0.0 && x as f32 >= self.cancel_from * self.look.scale;
+        let over = on.then(|| self.over.unwrap_or_else(Instant::now));
+        if (over, held && on) != (self.over, self.held) {
+            (self.over, self.held) = (over, held && on);
+            // So that `show` draws it.
+            self.drawn = None;
+        }
+    }
+
     pub fn shown(&self) -> bool {
         self.mapped && self.going.is_none()
     }
 
     /// Something is moving, so `tick` has to be called for every picture.
     pub fn moving(&self) -> bool {
-        self.coming.is_some() || self.going.is_some() || self.window.as_ref().is_some_and(|w| w.in_it.moving)
+        self.coming.is_some() || self.going.is_some() || self.mapped && self.glowing || self.window.as_ref().is_some_and(|w| w.in_it.moving)
     }
 
     /// Draws the window's next picture. The strip gets its own from `show`.
@@ -238,7 +288,7 @@ impl Ui {
             self.level = 0.0;
             self.drawn = None;
             self.caption_from = 0;
-            self.cancel_from = 0.0;
+            (self.cancel_from, self.over, self.held, self.glowing) = (0.0, None, false, false);
             self.coming = None;
             if self.mapped {
                 let left = 1.0 - ease(*self.going.get_or_insert_with(Instant::now), GO);
@@ -257,7 +307,7 @@ impl Ui {
         let live = matches!(view, View::Listening | View::Held);
         // With reduced motion there are only three levels.
         let level = if self.look.still { (self.level * 2.0).round() / 2.0 } else { self.level };
-        let bars = [0.35, 0.7, 0.5, 1.0, 0.6, 0.85, 0.4].map(|w| (3.0 + 15.0 * w * if live { level } else { 0.0 }) as u8);
+        let bars = [0.35, 0.7, 0.5, 1.0, 0.6, 0.85, 0.4].map(|w| (3.5 + 18.5 * w * if live { level } else { 0.0 }) as u8);
         // Without motion the line does not shrink, so there is nothing new to draw either.
         let view = match view {
             View::Countdown(_, n) if self.look.still => View::Countdown(1.0, n),
@@ -266,7 +316,7 @@ impl Ui {
         if !self.mapped {
             self.rescale();
         }
-        if self.coming.is_none() && self.drawn.as_ref().is_some_and(|d| (d.0, d.1, d.2.as_str(), d.3) == (view, bars, words.0, words.1)) {
+        if self.coming.is_none() && !self.glowing && self.drawn.as_ref().is_some_and(|d| (d.0, d.1, d.2.as_str(), d.3) == (view, bars, words.0, words.1)) {
             return Ok(());
         }
         let pix = self.draw(view, bars, words);
@@ -274,7 +324,9 @@ impl Ui {
         if !self.mapped || self.size != (w, h) {
             let (sx, sy, sw, sh) = self.monitor()?;
             let y = sy + sh - h as i32 - ((MARGIN - SHADOW) * self.look.scale) as i32;
-            let aux = ConfigureWindowAux::new().x(sx + (sw - w as i32) / 2).y(y).width(w as u32).height(h as u32).stack_mode(StackMode::ABOVE);
+            // In the middle, but the cross does not slip away from under the mouse.
+            self.right = if self.mapped && self.over.is_some() { self.right } else { sx + (sw + w as i32) / 2 };
+            let aux = ConfigureWindowAux::new().x(self.right - w as i32).y(y).width(w as u32).height(h as u32).stack_mode(StackMode::ABOVE);
             self.x.configure_window(self.strip, &aux)?;
             self.shape(self.strip, (w, h))?;
         }
@@ -368,10 +420,10 @@ impl Ui {
             View::Finishing => "Finishing".to_string(),
             _ => String::new(),
         };
-        let wave = BARS as f32 * 5.0 - 2.0;
+        let wave = BARS as f32 * STEP - (STEP - BAR);
         let (mut pix, width, middle) = if words.is_empty() {
-            let text = if label.is_empty() { 0.0 } else { self.look.width(&label, 13.0) + 10.0 };
-            let w = SIDE + wave + text + CROSS + 6.0;
+            let text = if label.is_empty() { 0.0 } else { self.look.width(&label, 14.0) + 12.0 };
+            let w = SIDE + wave + text + CROSS + 4.0;
             (self.look.panel(w, PILL, if label.is_empty() { Glass::Clear } else { Glass::Text }), w, SHADOW + PILL / 2.0)
         } else {
             self.caption(words, sure)
@@ -379,10 +431,10 @@ impl Ui {
         let left = SHADOW + SIDE;
         for (i, b) in bars.iter().enumerate() {
             let h = *b as f32;
-            self.look.round(&mut pix, left + i as f32 * 5.0, middle - h / 2.0, 3.0, h, 1.5, ink);
+            self.look.round(&mut pix, left + i as f32 * STEP, middle - h / 2.0, BAR, h, BAR / 2.0, ink);
         }
         if !label.is_empty() {
-            self.look.text(&mut pix, &label, left + wave + 10.0, middle - 10.0, 13.0, ink, false);
+            self.look.text(&mut pix, &label, left + wave + 12.0, middle - 10.5, 14.0, ink, false);
         }
         self.cancel(&mut pix, SHADOW + width, middle);
         if let (View::Countdown(share, _), false) = (view, self.look.still) {
@@ -395,9 +447,14 @@ impl Ui {
 
     /// The cross that cancels, in the glass that ends at `right`. All of that end can be clicked.
     fn cancel(&mut self, pix: &mut Pixmap, right: f32, y: f32) {
-        let x = right - 17.0;
-        self.look.cross(pix, x, y, self.look.colours().ink);
-        self.cancel_from = x - 13.0;
+        let x = right - 20.0;
+        let at = self.over.map_or(0.0, |t| if self.look.still { 1.0 } else { ease(t, GLOW) });
+        self.glowing = at > 0.0 && at < 1.0;
+        // A round button comes up under the mouse, and darkens when it is pressed.
+        let r = if self.held { 12.0 } else { 11.0 + 2.0 * at };
+        self.look.wash(pix, x - r, y - r, 2.0 * r, 2.0 * r, r, at * if self.held { 0.34 } else { 0.18 });
+        self.look.cross_of(pix, x, y, 4.0 + 0.6 * at, self.look.colours().ink);
+        self.cancel_from = x - 16.0;
     }
 
     /// The strip grown to hold up to three lines of words.
@@ -443,7 +500,7 @@ impl Ui {
         let screen = self.monitor()?;
         let mut in_it = window::Window::new(top);
         in_it.room = screen.3 as f32 / self.look.scale;
-        self.window = Some(Open { id, gc, size: (0, 0), glass: 0, at: (0, 0), in_it });
+        self.window = Some(Open { id, gc, size: (0, 0), glass: 0, told: 0, at: (0, 0), in_it });
         let x = self.x.clone();
         let atom = |n: &[u8]| -> R<Atom> { Ok(x.intern_atom(false, n)?.reply()?.atom) };
         self.x.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, b"Spee")?;
@@ -452,8 +509,6 @@ impl Ui {
         // The glass has its own head, so no frame from the desktop, which must also know how much is only shadow.
         let motif = atom(b"_MOTIF_WM_HINTS")?;
         self.x.change_property32(PropMode::REPLACE, id, motif, motif, &[2, 0, 0, 0, 0])?;
-        let m = (SHADOW * self.look.scale) as u32;
-        self.x.change_property32(PropMode::REPLACE, id, atom(b"_GTK_FRAME_EXTENTS")?, AtomEnum::CARDINAL, &[m; 4])?;
         if !startup.is_empty() {
             self.x.change_property8(PropMode::REPLACE, id, atom(b"_NET_STARTUP_ID")?, atom(b"UTF8_STRING")?, startup.as_bytes())?;
         }
@@ -487,6 +542,13 @@ impl Ui {
             let size = Some((w as i32, h as i32));
             WmSizeHints { min_size: size, max_size: size, position: Some((UserSpecified, o.at.0, o.at.1)), ..Default::default() }.set_normal_hints(&self.x, id)?;
             self.x.configure_window(id, &ConfigureWindowAux::new().width(w as u32).height(h as u32))?;
+        }
+        // Where the glass will end, for everything the desktop puts next to a window, such as the icon in GNOME's overview.
+        let ends = ((o.in_it.tall + 2.0 * SHADOW) * self.look.scale) as u16;
+        if std::mem::replace(&mut o.told, ends) != ends || new {
+            let m = (SHADOW * self.look.scale) as u32;
+            let extents = self.x.intern_atom(false, b"_GTK_FRAME_EXTENTS")?.reply()?.atom;
+            self.x.change_property32(PropMode::REPLACE, id, extents, AtomEnum::CARDINAL, &[m, m, m, m + h.saturating_sub(ends) as u32])?;
         }
         if std::mem::replace(&mut o.glass, glass) != glass || new {
             self.shape(id, (w, glass))?;
