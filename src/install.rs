@@ -182,6 +182,14 @@ pub fn uninstall() {
     ] {
         let _ = std::fs::remove_file(f);
     }
+    // One folder of icons for each size.
+    for size in std::fs::read_dir(data.join("icons/hicolor")).into_iter().flatten().flatten().map(|d| d.path()) {
+        for f in ["org.spee.Spee.png", "org.spee.Spee.svg", "org.spee.Spee-symbolic.svg"] {
+            let _ = std::fs::remove_file(size.join("apps").join(f));
+        }
+        // Only if nothing else is in it.
+        let _ = std::fs::remove_dir(size.join("apps")).and_then(|_| std::fs::remove_dir(size));
+    }
     match std::fs::remove_dir_all(data.join("spee")) {
         Ok(()) => println!("Spee is removed."),
         Err(e) => println!("Couldn't remove {}: {e}", data.join("spee").display()),

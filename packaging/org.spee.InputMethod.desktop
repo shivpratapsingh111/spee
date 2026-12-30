@@ -3,6 +3,6 @@ Type=Application
 Name=Spee
 Comment=Lets Spee write into apps on KDE
 Exec=@SPEE@ --input-method
-Icon=audio-input-microphone
+Icon=org.spee.Spee
 X-KDE-Wayland-VirtualKeyboard=true
 NoDisplay=true

@@ -7,6 +7,7 @@ find / -xdev \( -path /proc -o -path /tmp -o -path /var \) -prune -o -type f -pr
 runuser -u me -- env HOME=/home/me SPEE_FROM=file:///s/dist sh /s/install.sh > /tmp/log 2>&1; cat /tmp/log | tail -1
 ok "script: runs" "runuser -u me -- /home/me/.local/bin/spee --version | grep -q ^spee"
 ok "script: menu, autostart, KDE entry" "ls /home/me/.config/autostart/org.spee.Spee.desktop /home/me/.local/share/applications/org.spee.{Spee,InputMethod}.desktop > /dev/null"
+ok "script: icons" "[ -s /home/me/.local/share/icons/hicolor/48x48/apps/org.spee.Spee.png ] && [ -s /home/me/.local/share/icons/hicolor/scalable/apps/org.spee.Spee.svg ]"
 runuser -u me -- env HOME=/home/me sh -c "SPEE_FROM=file:///s/dist sh /s/install.sh" > /tmp/log 2>&1
 ok "script: installing twice is fine" "grep -q installed /tmp/log"
 runuser -u me -- sh -c "echo Hidden=true >> /home/me/.config/autostart/org.spee.Spee.desktop; mkdir -p /home/me/.local/share/spee/languages; echo x > /home/me/.local/share/spee/languages/ar.tzf"
@@ -19,8 +20,9 @@ ok "script: nothing left behind" "diff /tmp/before /tmp/after"
 deb='
 apt-get install -y -qq --no-install-recommends /s/dist/spee_*_amd64.deb > /tmp/log 2>&1 || tail -3 /tmp/log
 ok "deb: runs" "runuser -u me -- spee --version | grep -q ^spee"
+ok "deb: icons" "[ -s /usr/share/icons/hicolor/48x48/apps/org.spee.Spee.png ]"
 apt-get purge -y -qq spee > /dev/null 2>&1
-ok "deb: nothing left behind" "! ls /usr/lib/spee /usr/bin/spee /etc/xdg/autostart/org.spee.Spee.desktop /usr/share/applications/org.spee* 2>/dev/null | grep ."
+ok "deb: nothing left behind" "! ls /usr/lib/spee /usr/bin/spee /etc/xdg/autostart/org.spee.Spee.desktop /usr/share/applications/org.spee* /usr/share/icons/hicolor/*/apps/org.spee* 2>/dev/null | grep ."
 '
 sys() {
   docker run --rm -v "$PWD:/s:ro" "$1" bash -c "($2) > /tmp/setup 2>&1 || tail -3 /tmp/setup; useradd -m me; $script $3" > "$W/$4" 2>&1; sed "s/^/$4: /" "$W/$4"

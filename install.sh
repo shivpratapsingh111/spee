@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs Spee for you alone, without a password:
 #   curl -fsSL https://raw.githubusercontent.com/shivpratapsingh111/spee/main/install.sh | sh
-# Everything goes into ~/.local/share/spee, plus a menu entry, an autostart entry and the command ~/.local/bin/spee.
+# Everything goes into ~/.local/share/spee, plus a menu entry with its icons, an autostart entry and the command ~/.local/bin/spee.
 # Remove it with: spee --uninstall
 set -eu
 
@@ -53,6 +53,10 @@ main() {
   for f in org.spee.Spee org.spee.InputMethod; do
     sed "s|@SPEE@|$root/current/spee|" "$root/current/$f.desktop" > "$data/applications/$f.desktop"
   done
+  # The new date makes desktops look again.
+  mkdir -p "$data/icons/hicolor"
+  cp -r "$root/current/icons/hicolor/." "$data/icons/hicolor/"
+  touch "$data/icons/hicolor"
   # Unless the user switched it off in Spee's window.
   grep -qs '^Hidden=true' "$config/autostart/org.spee.Spee.desktop" ||
     sed "s|@SPEE@|$root/current/spee|" "$root/current/autostart.desktop" > "$config/autostart/org.spee.Spee.desktop"

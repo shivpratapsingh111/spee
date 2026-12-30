@@ -41,7 +41,8 @@ class Desk:
         os.makedirs(run, 0o700)
         os.makedirs(RUN + '/pulse', exist_ok=True)
         with open(apps + '/org.spee.Spee.desktop', 'w') as f:
-            f.write(f'[Desktop Entry]\nType=Application\nName=Spee\nExec={ROOT}/target/release/spee\nIcon=audio-input-microphone\n')
+            f.write(f'[Desktop Entry]\nType=Application\nName=Spee\nExec={ROOT}/target/release/spee\nIcon=org.spee.Spee\n')
+        subprocess.run([ROOT + '/tools/icons.sh', home + '/.local/share/icons'], check=True)
         self.env = dict(PATH='/usr/bin:/bin', LANG='en_US.UTF-8', LC_ALL='en_US.UTF-8', HOME=home, XDG_RUNTIME_DIR=run, XDG_SESSION_TYPE='wayland',
                         XDG_CURRENT_DESKTOP='GNOME', DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={run}/sysbus')
         self.run(['dbus-daemon', '--session', '--nofork', f'--address=unix:path={run}/sysbus'], 'sysbus')

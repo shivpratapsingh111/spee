@@ -18,6 +18,7 @@ for arch in ${@:-x86_64 aarch64}; do
   install -m 755 "$bin" "$d/spee"
   install -m 644 models/en-ru-uk.tzf models/silero_vad.onnx models/tinypar.tpar "$d/models/"
   install -m 644 packaging/*.desktop LICENSE dist/LICENCES "$d/"
+  tools/icons.sh "$d/icons"
   tar --owner=0 --group=0 --numeric-owner --sort=name -C "$t" -czf "dist/spee-$arch.tar.gz" spee
 
   # The Debian package.
@@ -27,6 +28,7 @@ for arch in ${@:-x86_64 aarch64}; do
   ln -s ../lib/spee/spee "$p/usr/bin/spee"
   for f in org.spee.Spee org.spee.InputMethod; do sed 's|@SPEE@|/usr/bin/spee|' packaging/$f.desktop > "$p/usr/share/applications/$f.desktop"; done
   sed 's|@SPEE@|/usr/bin/spee|' packaging/autostart.desktop > "$p/etc/xdg/autostart/org.spee.Spee.desktop"
+  tools/icons.sh "$p/usr/share/icons"
   install -m 644 dist/LICENCES "$p/usr/share/doc/spee/copyright"
   echo /etc/xdg/autostart/org.spee.Spee.desktop > "$p/DEBIAN/conffiles"
   cat > "$p/DEBIAN/control" <<C
