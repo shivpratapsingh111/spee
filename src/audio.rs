@@ -245,10 +245,17 @@ pub fn run(vad: Option<Vad>, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx:
     let mut p = Pulse::new();
     p.connect();
     let mut buf = Vec::new();
+    // A dictation that started before the one before it was closed.
+    let mut next: Option<u64> = None;
     'idle: loop {
         let id = loop {
+            if let Some(id) = next.take() {
+                break id;
+            }
             match rx.recv() {
                 Ok(Cmd::Open(id)) => break id,
+                // The engine may still be working on the audio of a finished dictation.
+                Ok(Cmd::Abort) => drop(engine.send(engine::Cmd::Abort)),
                 Ok(_) => {}
                 Err(_) => return,
             }
@@ -267,15 +274,21 @@ pub fn run(vad: Option<Vad>, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx:
         // When a disconnected microphone was replaced by the new default one.
         let mut replaced: Option<Instant> = None;
         // After "finish" while still speaking, a little more is recorded so the last sound is not clipped.
-        let mut last: Option<usize> = None;
+        let mut last: Option<(usize, Instant)> = None;
         loop {
             match rx.recv_timeout(Duration::from_millis(10)) {
-                Ok(Cmd::Open(_)) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Cmd::Open(id)) => {
+                    p.close();
+                    let _ = engine.send(engine::Cmd::Abort);
+                    next = Some(id);
+                    continue 'idle;
+                }
                 Ok(Cmd::Retry) => {
                     opened = p.open();
                     failing = false;
                 }
-                Ok(Cmd::Finish) => last = Some(n + if speaking { RATE * 3 / 20 } else { 0 }),
+                Ok(Cmd::Finish) => last = Some((n + if speaking { RATE * 3 / 20 } else { 0 }, Instant::now())),
                 Ok(Cmd::Abort) => {
                     p.close();
                     let _ = engine.send(engine::Cmd::Abort);
@@ -327,7 +340,8 @@ pub fn run(vad: Option<Vad>, rx: Receiver<Cmd>, engine: Sender<engine::Cmd>, tx:
                 failing = true;
                 send(if ready { In::MicLost } else { In::MicMissing });
             }
-            if last.is_some_and(|l| n >= l || gone) {
+            // A microphone that went quiet must not hold up the text.
+            if last.is_some_and(|(l, since)| n >= l || gone || since.elapsed() > Duration::from_millis(500)) {
                 p.close();
                 buf.clear();
                 p.ring.read(&mut buf);

@@ -31,11 +31,24 @@ pub fn register(c: &Connection) {
     crate::debug(|| format!("portal: registered {:?}", r.map(drop)));
 }
 
-/// Asks the desktop for the shortcuts, then reports every press. Returns when the user declined, or when the portal is
-/// gone. `n` makes the names of repeated requests unique.
-pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<()> {
+pub enum End {
+    Declined,
+    /// The portal ended or closed our session.
+    Lost,
+}
+
+/// Asks the desktop for the shortcuts, then reports every press until the user declined or the portal is gone. `n` makes the names of repeated requests unique.
+pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<End> {
     let p = Proxy::new(c, PORTAL, PATH, IFACE)?;
-    let events = p.receive_all_signals()?;
+    // One stream for everything, so a portal that ends is noticed in the right order.
+    let bus = zbus::blocking::fdo::DBusProxy::new(c)?;
+    for rule in [
+        format!("type='signal',interface='{IFACE}'"),
+        "type='signal',interface='org.freedesktop.portal.Session',member='Closed'".into(),
+        format!("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{PORTAL}'"),
+    ] {
+        bus.add_match_rule(rule.as_str().try_into()?)?;
+    }
     let (t1, t2, name_) = (format!("spee{n}a"), format!("spee{n}b"), format!("spee{n}"));
     let opts = Opts::from([("handle_token", t1.as_str().into()), ("session_handle_token", name_.as_str().into())]);
     let a = request(c, &t1, || p.call_method("CreateSession", &(opts,)).map(drop))?;
@@ -59,14 +72,17 @@ pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<()> {
     let _ = tx.send(Msg::Shortcuts(name("dictate").map(|d| (pretty(&d), pretty(&name("cancel").unwrap_or_default())))));
 
     if declined {
-        return Ok(());
+        return Ok(End::Declined);
     }
 
-    for m in events {
+    for m in zbus::blocking::MessageIterator::from(c) {
+        let m = m?;
         let h = m.header();
         let down = match h.member().map(|m| m.as_str()) {
             Some("Activated") => true,
             Some("Deactivated") => false,
+            Some("NameOwnerChanged") if m.body().deserialize::<(&str, &str, &str)>().is_ok_and(|(n, old, _)| n == PORTAL && !old.is_empty()) => return Ok(End::Lost),
+            Some("Closed") if h.path().is_some_and(|p| p.as_str() == session.as_str()) => return Ok(End::Lost),
             _ => continue,
         };
         let (_, id, _, _): (OwnedObjectPath, String, u64, Answer) = m.body().deserialize()?;
@@ -76,11 +92,11 @@ pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<()> {
             ("cancel", true) => In::Cancel,
             _ => continue,
         };
-        if tx.send(Msg::Key(e)).is_err() {
+        if tx.send(Msg::key(e)).is_err() {
             break;
         }
     }
-    Ok(())
+    Ok(End::Lost)
 }
 
 /// Desktops describe shortcuts differently: "Press <Shift><Super>z", "Meta+Shift+Z".

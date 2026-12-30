@@ -101,7 +101,10 @@ impl Ui {
         crate::debug(|| format!("blur behind: {blurred}"));
         let x = Arc::new(x);
         let events = x.clone();
-        std::thread::spawn(move || while events.wait_for_event().is_ok_and(|e| tx.send(Msg::Ui(e)).is_ok()) {});
+        std::thread::spawn(move || {
+            while events.wait_for_event().is_ok_and(|e| tx.send(Msg::Ui(e)).is_ok()) {}
+            let _ = tx.send(Msg::ScreenGone);
+        });
         Ok(Ui {
             x,
             screen,

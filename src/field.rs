@@ -50,6 +50,14 @@ impl Field {
         }
     }
 
+    /// Text that became permanent since the last call because the user typed.
+    pub fn take_typed(&self) -> Option<String> {
+        match self {
+            Ibus(i) => i.take_typed(),
+            Kwin(_) => None,
+        }
+    }
+
     /// Whether the focused field can show provisional words.
     pub fn shows_words(&self) -> bool {
         match self {

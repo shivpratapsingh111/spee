@@ -251,3 +251,5 @@ Each ends in something you can run. Untested risks come as early as possible.
 - **2026-12-30, damaged models.** Spee always shows the message; installing again fixes it. The automatic repair was dropped, because the updater only accepts newer versions.
 - **2026-12-30, KDE strip.** The strip is an unmanaged X11 window on KDE too. It works there, so the layer-shell version was not needed.
 - **2026-12-30, typing on KDE.** Dictated words survive typing at the same time. In Kate the typed letters are lost.
+- **2026-12-30, message before a new start.** If a text could not be inserted, its message is shown even when the shortcut was already pressed again; the new dictation then needs another press. Otherwise the next text could replace the first on the clipboard unseen.
+- **2026-12-30, recovery.** Spee asks for its shortcut again when the desktop's shortcut service restarts, and starts itself again when the screen server does.

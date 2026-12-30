@@ -22,7 +22,7 @@ fn follow(c: &Connection, member: &'static str, i: usize, away: &Away, tx: &Send
             let after = a.contains(&true);
             if before != after {
                 crate::debug(|| format!("away: {after}"));
-                let _ = tx.send(Msg::Key(if after { In::Leaving } else { In::Back }));
+                let _ = tx.send(Msg::key(if after { In::Leaving } else { In::Back }));
             }
         }
     });

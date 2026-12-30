@@ -113,15 +113,26 @@ fn install_newer(root: &Path, key: &str, tmp: &Path) -> R<bool> {
     let to = root.join("versions").join(&new);
     let _ = std::fs::remove_dir_all(&to);
     std::fs::rename(&out, &to)?;
+    // After a power cut the files must be there before anything points to them.
+    sync(&to)?;
     let now = root.join("current").canonicalize()?;
     install::point(root, "previous", &now)?;
     install::point(root, "current", &to)?;
+    sync(root)?;
     // Only these two are kept.
     for d in std::fs::read_dir(root.join("versions"))?.flatten().map(|d| d.path()).filter(|d| *d != to && *d != now) {
         let _ = std::fs::remove_dir_all(d);
     }
     crate::debug(|| format!("updated to {new}"));
     Ok(true)
+}
+
+/// Writes everything on this file system to the disk.
+fn sync(at: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let d = std::fs::File::open(at)?;
+    // SAFETY: the descriptor is open for the whole call.
+    if unsafe { libc::syncfs(d.as_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 #[cfg(test)]

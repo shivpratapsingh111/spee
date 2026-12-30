@@ -46,7 +46,7 @@ pub fn grab(tx: &Sender<Msg>) -> R<()> {
             }
             _ => continue,
         };
-        tx.send(Msg::Key(m))?;
+        tx.send(Msg::key(m))?;
     }
 }
 
@@ -60,6 +60,9 @@ fn gsettings(args: &[&str]) -> Option<String> {
 
 /// Adds two GNOME custom shortcuts. They only report a press, so there is no holding.
 pub fn gnome(tx: &Sender<Msg>) -> bool {
+    if !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("GNOME")) {
+        return false;
+    }
     let Some(list) = gsettings(&["get", LIST, "custom-keybindings"]) else { return false };
     let Ok(me) = std::env::current_exe() else { return false };
     let mut paths: Vec<&str> = list.split('\'').filter(|p| p.starts_with('/') && !p.starts_with(AT)).collect();

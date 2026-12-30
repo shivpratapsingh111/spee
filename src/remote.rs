@@ -3,7 +3,8 @@
 
 use crate::shortcut::{request, Opts, PATH, PORTAL};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::channel;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 use zbus::blocking::{Connection, Proxy};
@@ -19,6 +20,8 @@ pub struct Remote {
     c: Connection,
     token: PathBuf,
     asked: Arc<AtomicU32>,
+    /// A request is waiting for the desktop, perhaps with a question on the screen.
+    waiting: Arc<AtomicBool>,
 }
 
 /// An open session. The desktop shows an indicator while it exists, so it is closed right after the paste.
@@ -29,7 +32,7 @@ pub struct Keys {
 
 impl Remote {
     pub fn new(c: Connection) -> Option<Remote> {
-        Some(Remote { c, token: crate::state_dir()?.join("paste-permission"), asked: Arc::default() })
+        Some(Remote { c, token: crate::state_dir()?.join("paste-permission"), asked: Arc::default(), waiting: Arc::default() })
     }
 
     pub fn allowed(&self) -> bool {
@@ -47,7 +50,21 @@ impl Remote {
         }
     }
 
-    pub fn open(&self) -> zbus::Result<Keys> {
+    /// Opens a session, but waits for it no longer than `most`. One that comes later is closed again at once.
+    pub fn open_within(&self, most: Duration) -> zbus::Result<Keys> {
+        if self.waiting.swap(true, Relaxed) {
+            return Err(zbus::Error::Failure("still waiting for the desktop".into()));
+        }
+        let (r, (tx, rx)) = (self.clone(), channel());
+        std::thread::spawn(move || {
+            let k = r.open();
+            r.waiting.store(false, Relaxed);
+            let _ = tx.send(k);
+        });
+        rx.recv_timeout(most).unwrap_or_else(|_| Err(zbus::Error::Failure("the desktop did not answer".into())))
+    }
+
+    fn open(&self) -> zbus::Result<Keys> {
         let n = COUNT.fetch_add(1, Relaxed);
         let (t1, t2, t3, s) = (format!("paste{n}a"), format!("paste{n}b"), format!("paste{n}c"), format!("paste{n}"));
         let p = Proxy::new(&self.c, PORTAL, PATH, IFACE)?;
@@ -74,7 +91,11 @@ impl Remote {
         if let Some(d) = self.token.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let _ = std::fs::write(&self.token, token);
+        if token.is_empty() {
+            let _ = std::fs::remove_file(&self.token);
+        } else {
+            let _ = std::fs::write(&self.token, token);
+        }
         Ok(keys)
     }
 }

@@ -36,12 +36,19 @@ main() {
   fi
   version=${said#spee }
 
-  # An older copy stops first, and stays as the version to go back to.
-  [ -x "$root/current/spee" ] && "$root/current/spee" --quit 2> /dev/null || true
+  # Everything is copied next to the old version first, so a full disk or an interruption breaks nothing.
   mkdir -p "$root/versions" "$data/applications" "$config/autostart" "$HOME/.local/bin"
-  rm -rf "$root/versions/$version" "$root/bad"
-  mv "$tmp/spee" "$root/versions/$version"
+  rm -rf "$root/versions/.new" "$root/versions/.old" "$root/bad"
+  cp -r "$tmp/spee" "$root/versions/.new" || { rm -rf "$root/versions/.new"; fail "the disk is full."; }
+  sync
+  [ -x "$root/current/spee" ] && "$root/current/spee" --quit 2> /dev/null || true
+  old=$(readlink "$root/current" 2> /dev/null || true)
+  [ ! -e "$root/versions/$version" ] || mv "$root/versions/$version" "$root/versions/.old"
+  mv "$root/versions/.new" "$root/versions/$version"
+  # An older version stays as the one to go back to.
+  [ -z "$old" ] || [ "$old" = "versions/$version" ] || ln -sfn "$old" "$root/previous"
   ln -sfn "versions/$version" "$root/current"
+  rm -rf "$root/versions/.old"
   ln -sf "$root/current/spee" "$HOME/.local/bin/spee"
   for f in org.spee.Spee org.spee.InputMethod; do
     sed "s|@SPEE@|$root/current/spee|" "$root/current/$f.desktop" > "$data/applications/$f.desktop"

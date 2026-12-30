@@ -6,7 +6,7 @@ kde() { [ "$1" = slow ] && export LIMIT="-m 2g --memory-swap 2g --cpus 2 -e TINY
 docker build -q -t spee-pulse gnome > /dev/null || exit 1
 [ -d run/update ] || install/build-update.sh > /dev/null 2>&1
 export O; export -f gnome kde
-printf '%s\n' "gnome loop loop.py" "gnome apps apps.py" "gnome live live.py" "kde hard" "kde wayland" "gnome paste failures.py paste" "gnome old old.py" "gnome leaving leaving.py" "gnome window failures.py window" "gnome mic failures.py mic" "kde taken" "kde mixed" "kde slow x11.sh" "kde plain x11.sh" "kde update x11.sh" "kde plain-ibus x11.sh" |
+printf '%s\n' "gnome loop loop.py" "gnome apps apps.py" "gnome live live.py" "kde hard" "kde wayland" "gnome paste failures.py paste" "gnome old old.py" "gnome leaving leaving.py" "gnome window failures.py window" "gnome mic failures.py mic" "kde taken" "kde mixed" "kde portal" "kde slow x11.sh" "kde screen x11.sh" "kde plain x11.sh" "kde update x11.sh" "kde plain-ibus x11.sh" |
   xargs -P "${JOBS:-6}" -I{} bash -c '{}'
 grep -hE '^(ok|FAIL|memory)' $O/* | cut -c1-110 | sort | uniq -c | sort -k2
 ! grep -q FAIL $O/* && echo "all passed"

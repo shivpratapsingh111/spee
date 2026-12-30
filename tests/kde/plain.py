@@ -53,6 +53,13 @@ check('hold: mousepad', whole(read('/tmp/m.txt')), repr(read('/tmp/m.txt')))
 x('key', 'super+z'); time.sleep(0.4); p = say(); time.sleep(4); x('key', 'super+shift+z'); time.sleep(0.8); p.kill()
 x('key', 'ctrl+s'); time.sleep(0.8)
 check('cancel inserts nothing', read('/tmp/m.txt').count('fellow') == 1)
+# Cancel while the engine is still busy with the end, then start again at once.
+# On a fast one the first text is already on its way and arrives too.
+x('key', 'super+z'); time.sleep(0.4); p = say(); p.wait(); n = read('/out/spee.log').count('after finishing')
+x('key', 'super+z', 'super+shift+z'); time.sleep(0.1); x('key', 'super+z'); time.sleep(1.5)
+p = say(); p.wait(); x('key', 'super+z'); time.sleep(3.5); x('key', 'ctrl+s'); time.sleep(0.8)
+got = read('/tmp/m.txt')
+check('cancel, then a new one at once: nothing lost', got.count('fellow') >= 2 and got.strip().endswith('for your country.') and got.count('And so') == got.count('for your country'), (got.count('fellow'), got[-60:]))
 m.terminate()
 s.terminate(); s.wait(5)
 check('stops when asked', s.returncode == 0, s.returncode)
