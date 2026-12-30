@@ -16,7 +16,7 @@ For you alone, no password needed. Updates itself:
 curl -fsSL https://raw.githubusercontent.com/shivpratapsingh111/spee/main/install.sh | sh
 ```
 
-Or, on Debian and Ubuntu, download the `.deb` from [Releases](https://github.com/shivpratapsingh111/spee/releases) and run `sudo apt install ./spee_*.deb`. Then open Spee once from the app menu. This version doesn't update itself.
+Or, on Debian and Ubuntu, download the `.deb` from [Releases](https://github.com/shivpratapsingh111/spee/releases) and run `sudo apt install ./spee_*.deb`. Then open Spee once from the app menu. On Fedora, download the `.rpm` and run `sudo dnf install ./spee-*.rpm`. These versions don't update themselves.
 
 GNOME asks once whether Spee may use its shortcuts. Press **Add**.
 
@@ -62,7 +62,7 @@ For 64-bit Intel, AMD and ARM computers, and Linux versions from 2022 on. 2 GB o
 
 ## Uninstall
 
-`spee --uninstall`. For the `.deb`, then also `sudo apt remove spee`.
+`spee --uninstall`. For the `.deb`, then also `sudo apt remove spee`; for the `.rpm`, `sudo dnf remove spee`.
 
 You can turn automatic updates off in Spee's window. Spee asks GitHub for the newest version once a day and sends nothing about you.
 

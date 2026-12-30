@@ -18,7 +18,7 @@ if ! cmp -s "$keys/spee.pub" build/spee.pub; then
   echo "  git add build/spee.pub && git commit -m 'Add the public key for updates' && git push"
   exit 1
 fi
-[ -z "$(git status --porcelain)" ] || { echo "Commit or undo your changes first."; exit 1; }
+[ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "Commit or undo your changes first."; exit 1; }
 
 rm -rf dist
 tools/package.sh
