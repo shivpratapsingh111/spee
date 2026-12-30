@@ -41,6 +41,7 @@ pub fn run(dir: &Path, lang: &str, rx: Receiver<Cmd>, tx: Sender<Msg>) {
             Ok(_) => continue,
             Err(RecvTimeoutError::Timeout) => {
                 models = None;
+                trim();
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -56,7 +57,14 @@ pub fn run(dir: &Path, lang: &str, rx: Receiver<Cmd>, tx: Sender<Msg>) {
             let _ = tx.send(Msg::Dictation(id, In::EngineFailed));
             models = None;
         }
+        trim();
     }
+}
+
+/// Gives memory that is no longer used back to the system.
+fn trim() {
+    // SAFETY: only touches the allocator's own free memory.
+    unsafe { libc::malloc_trim(0) };
 }
 
 fn dictate(m: &Models, lang: &str, id: u64, slow: &mut bool, rx: &Receiver<Cmd>, tx: &Sender<Msg>) {

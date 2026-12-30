@@ -9,6 +9,7 @@ mod field;
 mod ibus;
 mod kwin;
 mod oldkeys;
+mod power;
 mod remote;
 mod shortcut;
 mod ui;
@@ -183,6 +184,8 @@ fn main() {
     }
     let clipboard = clipboard::Clipboard::new(remote::Remote::new(session.clone())).map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
     let mut ime = field::Field::new(tx.clone());
+    let busy = power::watch(&session, &tx);
+    let mut away = false;
     let (ask, asked) = channel::<()>();
     {
         let tx = tx.clone();
@@ -220,7 +223,7 @@ fn main() {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     loop {
         // Idle means asleep: no timer runs between dictations.
-        let m = if core.idle() && core.view(now()) == View::Hidden {
+        let m = if core.idle() && core.view(now()) == View::Hidden || away && matches!(core.view(now()), View::Problem(_)) {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
             rx.recv_timeout(Duration::from_millis(40))
@@ -230,6 +233,11 @@ fn main() {
             Ok(Msg::Key(e)) => {
                 if e == In::KeyDown && matches!(core.view(now()), View::Hidden | View::Problem(_) | View::Welcome) {
                     pressed = now();
+                }
+                match e {
+                    In::Leaving => away = true,
+                    In::Back => away = false,
+                    _ => {}
                 }
                 Some(e)
             }
@@ -329,6 +337,7 @@ fn main() {
                     live.clear();
                     paste = None;
                     let _ = atx.send(audio::Cmd::Open(id));
+                    let _ = busy.send(true);
                     attached = ime.attach();
                     debug(|| format!("input method {attached} after {:.0} ms", (now() - pressed) * 1e3));
                 }
@@ -355,14 +364,13 @@ fn main() {
                     if ok {
                         debug(|| format!("inserted, {:.0} ms after finishing", (now() - pressed) * 1e3));
                         todo.extend(core.handle(now(), In::Inserted(true)));
-                    } else if password || clipboard.is_none() {
+                    } else if password || away || clipboard.is_none() {
+                        // Behind a lock screen nothing may be pasted: it could land there.
                         clipboard.iter().for_each(|c| c.set(t));
                         todo.extend(core.handle(now(), In::Inserted(false)));
                     } else {
                         paste = Some((t.clone(), now() + 1.0));
                     }
-                    // SAFETY: returns unused memory to the system; no arguments that could be wrong.
-                    unsafe { libc::malloc_trim(0) };
                 }
             }
             i += 1;
@@ -371,6 +379,9 @@ fn main() {
             let (t, _) = paste.take().expect("just checked");
             let tx = tx.clone();
             c.paste(&t, wayland && !attached, move |ok| drop(tx.send(Msg::Pasted(ok))));
+        }
+        if !core.busy() {
+            let _ = busy.send(false);
         }
         if let Some(u) = &mut ui {
             let words = (!live.is_empty() && !ime.shows_words()).then_some((live.as_str(), sure));
