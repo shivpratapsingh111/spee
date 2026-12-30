@@ -1,9 +1,10 @@
 //! What is in Spee's window: the last text and the settings on one page, the languages on another. It knows nothing
 //! about the screen: `ui` hands it clicks and keys, and shows the picture it draws.
 
-use crate::draw::{Glass, Look, Piece::*, SHADOW};
+use crate::draw::{ease, Look, Piece::*, SHADOW};
 use crate::languages::{Language, ALL};
 use crate::{install, sublime};
+use std::time::Instant;
 use tiny_skia::Pixmap;
 
 const WIDTH: f32 = 420.0;
@@ -12,6 +13,10 @@ const PAD: f32 = 16.0;
 const ROW: f32 = 44.0;
 const TEXT_LINE: f32 = 22.0;
 const TEXT_LINES: usize = 8;
+/// How long the pages take to change, a switch to turn, and a light to come on under the mouse (s).
+const PAGE: f32 = 0.34;
+const TURN: f32 = 0.22;
+const GLOW: f32 = 0.14;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
@@ -96,6 +101,34 @@ pub struct Window {
     order: Vec<Action>,
     /// Height of the screen, before scaling.
     pub room: f32,
+    /// Something was on its way in the last picture, so another one is needed.
+    pub moving: bool,
+    /// Height of the glass in the last picture. The picture itself always has room for the taller page: a window that
+    /// changes its size shows half a page until the desktop has followed.
+    pub glass: f32,
+    tallest: f32,
+    /// Height the page needs.
+    tall: f32,
+    /// Something on the page itself is on its way.
+    changing: bool,
+    /// The desktop asks for less motion.
+    still: bool,
+    hover_at: Instant,
+    /// What each switch showed, and when it turned.
+    turns: Vec<(Action, bool, Option<Instant>)>,
+    /// The page in the last picture, without the glass.
+    page: Option<Pixmap>,
+    slide: Option<Slide>,
+}
+
+/// One page making way for the other.
+struct Slide {
+    since: Instant,
+    old: Pixmap,
+    /// Height of the glass when it began.
+    from: f32,
+    /// 1 for going on, -1 for going back.
+    way: f32,
 }
 
 enum Row {
@@ -108,6 +141,7 @@ impl Window {
         Window {
             top, copied: false, refused: false, list: false, query: String::new(), focus: 0, ring: false, hover: None, scroll: 0,
             lines: (0, 0), areas: vec![], order: vec![], room: 800.0,
+            moving: false, glass: 0.0, tallest: 0.0, tall: 0.0, changing: false, still: false, hover_at: Instant::now(), turns: vec![], page: None, slide: None,
         }
     }
 
@@ -126,7 +160,11 @@ impl Window {
     /// The mouse moved. True if that changes the picture.
     pub fn hover(&mut self, x: f32, y: f32) -> bool {
         let now = self.at(x, y).filter(|a| *a != Action::Drag);
-        std::mem::replace(&mut self.hover, now) != now
+        let new = std::mem::replace(&mut self.hover, now) != now;
+        if new {
+            self.hover_at = Instant::now();
+        }
+        new
     }
 
     pub fn click(&mut self, x: f32, y: f32) -> Option<Action> {
@@ -143,6 +181,8 @@ impl Window {
         match a {
             Action::Languages | Action::Back => {
                 self.list = a == Action::Languages;
+                let way = if self.list { 1.0 } else { -1.0 };
+                self.slide = self.page.take().map(|old| Slide { since: Instant::now(), old, from: self.glass, way });
                 self.query.clear();
                 (self.scroll, self.focus, self.hover) = (0, 0, None);
                 self.order.clear();
@@ -236,7 +276,6 @@ impl Window {
             return;
         }
         let Some(at) = self.rows().iter().enumerate().filter(|(_, r)| matches!(r, Row::Of(_))).nth(self.focus).map(|(i, _)| i) else { return };
-        // The window grows downwards from where the settings were, in the middle of the screen.
         let fits = self.lines.1.max(1);
         // The first one brings its title along.
         self.scroll = if at <= 1 { 0 } else { self.scroll.clamp((at + 1).saturating_sub(fits), at) };
@@ -244,34 +283,107 @@ impl Window {
 
     // Drawing
 
+    /// How far a motion is, from 0 to 1.
+    fn step(&mut self, since: Instant, secs: f32) -> f32 {
+        let at = if self.still { 1.0 } else { ease(since, secs) };
+        self.moving |= at < 1.0;
+        at
+    }
+
+    /// Strength of the light under the mouse, at full strength `most`.
+    fn glow(&mut self, a: Action, least: f32, most: f32) -> f32 {
+        if self.hover != Some(a) {
+            return least;
+        }
+        least + (most - least) * self.step(self.hover_at, GLOW)
+    }
+
+    /// Where the knob of a switch is, from 0 (off) to 1.
+    fn turn(&mut self, a: Action, on: bool) -> f32 {
+        let i = self.turns.iter().position(|t| t.0 == a).unwrap_or_else(|| {
+            self.turns.push((a, on, None));
+            self.turns.len() - 1
+        });
+        if self.turns[i].1 != on {
+            self.turns[i] = (a, on, Some(Instant::now()));
+        }
+        let at = self.turns[i].2.map_or(1.0, |t| self.step(t, TURN));
+        if on { at } else { 1.0 - at }
+    }
+
     pub fn draw(&mut self, look: &mut Look, go: &str, known: &Languages) -> Pixmap {
+        self.still = look.still;
+        self.moving = false;
         self.areas.clear();
         let focused = self.order.get(self.focus).copied();
         self.order = if self.list { self.rows().iter().filter_map(|r| if let Row::Of(l) = r { Some(Action::Pick(l)) } else { None }).collect() } else { self.controls() };
         // A language that has arrived moves up, and the focus goes with it.
         let at = focused.and_then(|f| self.order.iter().position(|a| *a == f));
         self.focus = at.unwrap_or(self.focus).min(self.order.len().saturating_sub(1));
-        let mut pix = if self.list { self.languages(look, known) } else { self.main(look, go, known) };
+        let (mut pix, tall) = if self.list { self.languages(look, known) } else { self.main(look, go, known) };
         // The head: a title, a cross, and a way back.
         let ink = look.colours().ink;
         let title = if self.list { "Language" } else { "Spee" };
         let w = look.width(title, 15.0);
         look.text(&mut pix, title, SHADOW + (WIDTH - w) / 2.0, SHADOW + 14.0, 15.0, ink, true);
         self.areas.insert(0, Area { x: SHADOW, y: SHADOW, w: WIDTH, h: HEAD, action: Action::Drag });
-        let round = |me: &mut Window, look: &Look, pix: &mut Pixmap, x: f32, action: Action| {
-            let y = SHADOW + 11.0;
-            look.wash(pix, x, y, 28.0, 28.0, 14.0, if me.hover == Some(action) { 0.16 } else { 0.07 });
-            me.areas.push(Area { x: x - 6.0, y: y - 6.0, w: 40.0, h: 40.0, action });
-        };
-        let right = SHADOW + WIDTH - 11.0 - 28.0;
-        round(self, look, &mut pix, right, Action::Close);
-        look.cross(&mut pix, right + 14.0, SHADOW + 25.0, ink);
         if self.list {
             let left = SHADOW + 11.0;
-            round(self, look, &mut pix, left, Action::Back);
+            self.round(look, &mut pix, left, Action::Back);
             look.line(&mut pix, &[(left + 16.0, SHADOW + 20.0), (left + 11.0, SHADOW + 25.0), (left + 16.0, SHADOW + 30.0)], ink, 1.7);
         }
-        pix
+        self.page = Some(pix);
+        self.changing = self.moving;
+        self.compose(look, tall)
+    }
+
+    /// The next picture of a motion.
+    pub fn next(&mut self, look: &mut Look, go: &str, known: &Languages) -> Pixmap {
+        // While only the pages change places, they need not be drawn again.
+        if self.changing || self.page.is_none() || self.hover == Some(Action::Close) {
+            return self.draw(look, go, known);
+        }
+        self.moving = false;
+        self.areas.retain(|a| a.action != Action::Close);
+        self.compose(look, self.tall)
+    }
+
+    /// Glass, page and cross in one picture.
+    fn compose(&mut self, look: &mut Look, tall: f32) -> Pixmap {
+        self.tall = tall;
+        let ink = look.colours().ink;
+        let page = self.page.take().expect("drawn before");
+        // The glass takes the height of the new page while the pages change places on it.
+        let slide = self.slide.take().map(|s| (self.step(s.since, PAGE), s)).filter(|(at, _)| *at < 1.0);
+        self.glass = slide.as_ref().map_or(tall, |(at, s)| (s.from + (tall - s.from) * at).round());
+        self.tallest = self.tallest.max(tall).max(self.list_height());
+        let mut out = look.canvas(WIDTH + 2.0 * SHADOW, self.tallest + 2.0 * SHADOW);
+        look.stretch(&mut out, WIDTH, self.glass, self.tallest);
+        if let Some((at, s)) = slide {
+            // First one, then the other: two texts at once cannot be read.
+            if at < 0.5 {
+                look.lay(&mut out, &s.old, -36.0 * at * s.way, 1.0 - 2.0 * at, WIDTH, self.glass);
+            } else {
+                look.lay(&mut out, &page, 56.0 * (1.0 - at) * s.way, 2.0 * at - 1.0, WIDTH, self.glass);
+            }
+            self.slide = Some(s);
+        } else {
+            out.draw_pixmap(0, 0, page.as_ref(), &Default::default(), Default::default(), None);
+        }
+        self.page = Some(page);
+        // The cross stays where it is.
+        let right = SHADOW + WIDTH - 11.0 - 28.0;
+        self.round(look, &mut out, right, Action::Close);
+        look.cross(&mut out, right + 14.0, SHADOW + 25.0, ink);
+        out
+    }
+
+    /// The ground of a sign in the head.
+    fn round(&mut self, look: &Look, pix: &mut Pixmap, x: f32, action: Action) {
+        let y = SHADOW + 11.0;
+        let light = self.glow(action, 0.07, 0.16);
+        look.wash(pix, x, y, 28.0, 28.0, 14.0, light);
+        self.areas.push(Area { x: x - 6.0, y: y - 6.0, w: 40.0, h: 40.0, action });
     }
 
     /// Whether the keyboard focus is on this control, and drawn.
@@ -284,12 +396,12 @@ impl Window {
         const H: f32 = 30.0;
         let w = look.width(label, 13.0) + 26.0;
         let (x, c) = (right - w, look.colours());
-        let over = self.hover == Some(action);
         if main {
             look.round(pix, x, y, w, H, H / 2.0, c.ink);
             look.text(pix, label, x + 13.0, y + 5.0, 13.0, c.surface, false);
         } else {
-            look.wash(pix, x, y, w, H, H / 2.0, if over { 0.18 } else { 0.09 });
+            let light = self.glow(action, 0.09, 0.18);
+            look.wash(pix, x, y, w, H, H / 2.0, light);
             look.text(pix, label, x + 13.0, y + 5.0, 13.0, c.ink, false);
         }
         if self.ringed(action) {
@@ -303,7 +415,7 @@ impl Window {
     fn row(&mut self, look: &Look, pix: &mut Pixmap, y: f32, h: f32, action: Action) {
         let (x, w) = (SHADOW + PAD, WIDTH - 2.0 * PAD);
         if self.hover == Some(action) {
-            look.wash(pix, x + 7.0, y + 3.0, w - 14.0, h - 6.0, 12.0, 0.07);
+            look.wash(pix, x + 7.0, y + 3.0, w - 14.0, h - 6.0, 12.0, self.glow(action, 0.0, 0.07));
         }
         if self.ringed(action) {
             look.outline(pix, x + 7.0, y + 3.0, w - 14.0, h - 6.0, 12.0, look.colours().ink, 1.6);
@@ -337,7 +449,8 @@ impl Window {
         self.first().into_iter().chain(self.settings().iter().map(|r| r.1)).chain([Action::Quit]).collect()
     }
 
-    fn main(&mut self, look: &mut Look, go: &str, known: &Languages) -> Pixmap {
+    /// The page without the glass, and how high that has to be.
+    fn main(&mut self, look: &mut Look, go: &str, known: &Languages) -> (Pixmap, f32) {
         let c = look.colours();
         let (left, right) = (SHADOW + PAD, SHADOW + WIDTH - PAD);
         let block = match &self.top {
@@ -356,7 +469,8 @@ impl Window {
 
         let settings = HEAD + top + 14.0;
         let end = settings + rows.len() as f32 * ROW;
-        let mut pix = look.panel(WIDTH, end + 14.0 + 30.0 + PAD, Glass::Window);
+        let tall = (end + 14.0 + 30.0 + PAD).round();
+        let mut pix = look.canvas(WIDTH + 2.0 * SHADOW, tall + 2.0 * SHADOW);
 
         let y = SHADOW + HEAD;
         look.card(&mut pix, left, y, WIDTH - 2.0 * PAD, top);
@@ -384,7 +498,10 @@ impl Window {
             self.row(look, &mut pix, y, ROW, action);
             look.text(&mut pix, label, left + 18.0, y + 12.0, 14.0, c.ink, false);
             match on {
-                Some(on) => switch(look, &mut pix, right - 18.0 - 40.0, y + 10.0, on),
+                Some(on) => {
+                    let at = self.turn(action, on);
+                    switch(look, &mut pix, right - 18.0 - 40.0, y + 10.0, at)
+                }
                 None => {
                     let value = match known.coming.last() {
                         Some((l, share)) => format!("{} {:.0}%", l.name, share * 100.0),
@@ -398,16 +515,26 @@ impl Window {
             }
         }
         self.button(look, &mut pix, "Quit Spee", right, SHADOW + end + 14.0, Action::Quit, false);
-        pix
+        (pix, tall)
     }
 
-    fn languages(&mut self, look: &mut Look, known: &Languages) -> Pixmap {
+    /// How many rows the list shows.
+    fn fits(&self) -> usize {
+        // The glass grows downwards from where the settings were, in the middle of the screen.
+        (((self.room / 2.0 + 16.0) / ROW) as usize).clamp(4, 9)
+    }
+
+    fn list_height(&self) -> f32 {
+        HEAD + 46.0 + self.fits() as f32 * ROW + PAD
+    }
+
+    fn languages(&mut self, look: &mut Look, known: &Languages) -> (Pixmap, f32) {
         let c = look.colours();
         let soft = look.soft();
         let (left, right, inner) = (SHADOW + PAD, SHADOW + WIDTH - PAD, WIDTH - 2.0 * PAD);
-        let fits = (((self.room / 2.0 + 16.0) / ROW) as usize).clamp(4, 9);
+        let fits = self.fits();
         let list = HEAD + 46.0;
-        let mut pix = look.panel(WIDTH, list + fits as f32 * ROW + PAD, Glass::Window);
+        let mut pix = look.canvas(WIDTH + 2.0 * SHADOW, self.list_height() + 2.0 * SHADOW);
         // The search field.
         let y = SHADOW + HEAD;
         look.wash(&mut pix, left, y, inner, 34.0, 17.0, 0.08);
@@ -473,19 +600,48 @@ impl Window {
             let h = (track * fits as f32 / rows.len() as f32).max(24.0);
             look.wash(&mut pix, right - 5.0, SHADOW + list + 12.0 + (track - h) * self.scroll as f32 / (rows.len() - fits) as f32, 3.0, h, 1.5, 0.35);
         }
-        pix
+        (pix, self.list_height())
     }
 }
 
-/// A switch, 40 by 24.
-fn switch(look: &mut Look, pix: &mut Pixmap, x: f32, y: f32, on: bool) {
-    let c = look.colours();
-    if on {
-        look.round(pix, x, y, 40.0, 24.0, 12.0, c.ink);
-        look.round(pix, x + 19.0, y + 3.0, 18.0, 18.0, 9.0, c.surface);
-    } else {
-        look.wash(pix, x, y, 40.0, 24.0, 12.0, 0.10);
-        look.outline(pix, x + 0.75, y + 0.75, 38.5, 22.5, 11.25, look.soft(), 1.5);
-        look.round(pix, x + 5.0, y + 5.0, 14.0, 14.0, 7.0, look.soft());
+/// A switch, 40 by 24, with its knob at `at` from 0 (off) to 1.
+fn switch(look: &mut Look, pix: &mut Pixmap, x: f32, y: f32, at: f32) {
+    let (on, off) = (look.colours().surface, look.soft());
+    look.wash(pix, x, y, 40.0, 24.0, 12.0, 0.10);
+    look.outline(pix, x + 0.75, y + 0.75, 38.5, 22.5, 11.25, off, 1.5);
+    look.wash(pix, x, y, 40.0, 24.0, 12.0, at);
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * at) as u8;
+    let size = 14.0 + 4.0 * at;
+    look.round(pix, x + 12.0 + 16.0 * at - size / 2.0, y + 12.0 - size / 2.0, size, size, size / 2.0, (mix(off.0, on.0), mix(off.1, on.1), mix(off.2, on.2)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window that changed its size showed half a page until the desktop had followed.
+    #[test]
+    fn pages_change_places_in_a_picture_of_one_size() {
+        let known = Languages { chosen: &ALL[0], coming: vec![], failed: None };
+        for still in [false, true] {
+            let mut look = Look::new(1.0);
+            look.still = still;
+            let mut w = Window::new(Top::NoText);
+            let size = |p: Pixmap| (p.width(), p.height());
+            let first = size(w.draw(&mut look, "Super+Z", &known));
+            let low = w.glass;
+            for a in [Action::Languages, Action::Back] {
+                w.act(a);
+                assert_eq!(size(w.draw(&mut look, "Super+Z", &known)), first);
+                assert_eq!(w.moving, !still, "motion only when it is wanted");
+                let began = Instant::now();
+                while w.moving {
+                    assert_eq!(size(w.next(&mut look, "Super+Z", &known)), first);
+                    assert!(began.elapsed().as_secs() < 5, "it ends");
+                }
+                assert_eq!(w.glass > low, a == Action::Languages);
+            }
+            assert_eq!(w.glass, low);
+        }
     }
 }

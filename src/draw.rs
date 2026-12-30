@@ -310,9 +310,52 @@ impl Look {
         pix
     }
 
+    /// The glass of Spee's window at height `h`, at the top of `pix`. It is made from the one of height `full`, whose
+    /// middle rows are left out or repeated: much faster than painting the shadow for every picture of a motion.
+    pub fn stretch(&mut self, pix: &mut Pixmap, w: f32, h: f32, full: f32) {
+        let glass = self.panel(w, full, Glass::Window);
+        let px = |v: f32| (v * self.scale) as usize;
+        let (row, from, to) = (pix.width() as usize * 4, glass.height() as usize, px(h + 2.0 * SHADOW).min(pix.height() as usize));
+        let end = px(SHADOW + 30.0).min(to / 2);
+        for y in 0..to {
+            let src = match y {
+                y if y < end => y,
+                y if y >= to - end => from - (to - y),
+                y => end + (y - end) * (from - 2 * end) / (to - 2 * end),
+            };
+            pix.data_mut()[y * row..][..row].copy_from_slice(&glass.data()[src * row..][..row]);
+        }
+    }
+
+    /// Lays `top` over the picture, moved to the side, and only where the glass of this size is.
+    pub fn lay(&self, pix: &mut Pixmap, top: &Pixmap, side: f32, opacity: f32, w: f32, h: f32) {
+        let s = self.scale;
+        let mask = tiny_skia::Mask::new(pix.width(), pix.height()).zip(shape(SHADOW * s, SHADOW * s, w * s, h * s, Self::radius(h) * s));
+        let Some((mut mask, glass)) = mask else { return };
+        mask.fill_path(&glass, FillRule::Winding, true, Transform::identity());
+        let how = tiny_skia::PixmapPaint { opacity, ..Default::default() };
+        pix.draw_pixmap((side * s).round() as i32, 0, top.as_ref(), &how, Transform::identity(), Some(&mask));
+    }
+
+    /// The picture on its way in or out: `there` goes from 0 to 1.
+    pub fn pose(&self, pix: &Pixmap, there: f32) -> Pixmap {
+        let (w, h) = (pix.width() as f32, pix.height() as f32);
+        let k = 0.94 + 0.06 * there;
+        let at = Transform::from_row(k, 0.0, 0.0, k, w * (1.0 - k) / 2.0, h * (1.0 - k) / 2.0 + 5.0 * (1.0 - there) * self.scale);
+        let how = tiny_skia::PixmapPaint { opacity: there, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+        let mut out = Pixmap::new(pix.width(), pix.height()).expect("as large as the other");
+        out.draw_pixmap(0, 0, pix.as_ref(), &how, at, None);
+        out
+    }
+
     pub fn canvas(&self, w: f32, h: f32) -> Pixmap {
         Pixmap::new((w * self.scale).max(1.0) as u32, (h * self.scale).max(1.0) as u32).expect("a small picture")
     }
+}
+
+/// How far a motion that began at `since` is, from 0 to 1: quick at first, then settling.
+pub fn ease(since: std::time::Instant, secs: f32) -> f32 {
+    1.0 - (1.0 - (since.elapsed().as_secs_f32() / secs).min(1.0)).powi(4)
 }
 
 fn tint(r: f32, g: f32, b: f32, a: f32) -> Paint<'static> {

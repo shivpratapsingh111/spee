@@ -352,7 +352,10 @@ fn main() {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     loop {
         // Idle means asleep: no timer runs between dictations.
-        let m = if core.idle() && core.view(now()) == View::Hidden || away && matches!(core.view(now()), View::Problem(_)) {
+        let moving = ui.as_ref().is_some_and(|u| u.moving());
+        let m = if moving {
+            rx.recv_timeout(Duration::from_millis(12))
+        } else if core.idle() && core.view(now()) == View::Hidden || away && matches!(core.view(now()), View::Problem(_)) {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
             rx.recv_timeout(Duration::from_millis(40))
@@ -622,6 +625,7 @@ fn main() {
             let words = (!live.is_empty() && !ime.shows_words()).then_some((live.as_str(), sure));
             let was = u.shown();
             u.show(core.view(now()), words);
+            u.tick();
             if u.shown() && !was && core.busy() {
                 debug(|| format!("strip {:.0} ms after the press", (now() - pressed) * 1e3));
             }
