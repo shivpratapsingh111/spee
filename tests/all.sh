@@ -10,5 +10,7 @@ export SPEE_PACE=$(python3 -c 'import os; print(os.environ["SPEE_PACE"])'); [ "$
 export O; export -f gnome kde
 printf '%s\n' "gnome loop loop.py" "gnome apps apps.py" "gnome live live.py" "gnome blind blind.py" "kde hard" "kde wayland" "gnome paste failures.py paste" "gnome old old.py" "gnome leaving leaving.py" "gnome window failures.py window" "gnome mic failures.py mic" "kde taken" "kde mixed" "kde portal session.sh front" "kde portal session.sh activated" "kde portal session.sh loginact" "kde slow x11.sh" "kde screen x11.sh" "kde plain x11.sh" "kde update x11.sh" "kde plain-ibus x11.sh" |
   xargs -P "${JOBS:-6}" -I{} bash -c '{}'
+# One at a time: most computers allow 128 file watchers, and without a free one Sublime Text does not notice the add-on.
+for p in button basic edits moves frozen; do gnome sublime-$p sublime.py $p; done
 grep -hE '^(ok|FAIL|memory)' $O/* | cut -c1-110 | sort | uniq -c | sort -k2
 ! grep -q FAIL $O/* && echo "all passed"

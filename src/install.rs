@@ -121,6 +121,7 @@ pub fn uninstall() {
     std::thread::sleep(Duration::from_millis(700));
     crate::oldkeys::remove_gnome();
     crate::kwin::clear_setting();
+    crate::sublime::remove();
     if let Some(d) = crate::state_dir() {
         let _ = std::fs::remove_dir_all(d);
     }

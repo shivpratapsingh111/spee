@@ -13,6 +13,7 @@ mod oldkeys;
 mod power;
 mod remote;
 mod shortcut;
+mod sublime;
 mod ui;
 mod update;
 
@@ -268,6 +269,7 @@ fn main() {
     follow_look(&session, &tx);
     let clipboard = clipboard::Clipboard::new(remote::Remote::new(session.clone())).map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
     let mut ime = field::Field::new(tx.clone());
+    sublime::refresh();
     update::watch(tx.clone());
     let mut last_used = Instant::now();
     let busy = power::watch(&session, &tx);
@@ -436,6 +438,16 @@ fn main() {
                 Some(Action::Copy) => {
                     clipboard.iter().for_each(|c| c.set(core.last()));
                     ui.iter_mut().for_each(|u| u.copied());
+                    None
+                }
+                Some(Action::Sublime) => {
+                    let ok = if sublime::added() == Some(true) {
+                        sublime::remove();
+                        true
+                    } else {
+                        sublime::add()
+                    };
+                    ui.iter_mut().for_each(|u| u.sublime(ok));
                     None
                 }
                 Some(Action::SetShortcut) => {
