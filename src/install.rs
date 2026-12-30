@@ -173,7 +173,7 @@ pub fn uninstall() {
         let _ = std::fs::remove_dir_all(d);
     }
     if root().is_none() {
-        return println!("Spee's settings are removed. Remove the program itself with your package manager: sudo apt remove spee");
+        return println!("Spee's settings are removed. Remove the program itself with your package manager: sudo apt remove spee, or on Fedora sudo dnf remove spee");
     }
     for f in [
         data.join("applications/org.spee.Spee.desktop"),
