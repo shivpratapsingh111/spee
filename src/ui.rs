@@ -490,10 +490,6 @@ impl Ui {
         }
         if std::mem::replace(&mut o.glass, glass) != glass || new {
             self.shape(id, (w, glass))?;
-            if self.opaque {
-                let all = Rectangle { x: 0, y: 0, width: w, height: glass };
-                self.x.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &[all])?;
-            }
         }
         Ok(())
     }
@@ -505,6 +501,10 @@ impl Ui {
         self.x.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[glass])?;
         let region = round_region(glass, Look::radius(glass.height as f32 / self.look.scale) * self.look.scale);
         self.x.change_property32(PropMode::REPLACE, id, self.blur, AtomEnum::CARDINAL, &region)?;
+        if self.opaque {
+            let rows: Vec<Rectangle> = region.chunks_exact(4).map(|r| Rectangle { x: r[0] as i16, y: r[1] as i16, width: r[2] as u16, height: r[3] as u16 }).collect();
+            self.x.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &rows)?;
+        }
         Ok(())
     }
 
