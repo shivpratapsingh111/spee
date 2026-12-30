@@ -29,6 +29,7 @@ const TEXT: (f32, f32) = (0.90, 0.90);
 const TEXT_BLURRED: (f32, f32) = (0.64, 0.70);
 /// Spee's window has much more to read, and lies on more.
 const WINDOW: (f32, f32) = (0.955, 0.94);
+const WINDOW_BLURRED: (f32, f32) = (0.82, 0.86);
 
 pub enum Piece<'a> {
     Text(&'a str),
@@ -281,7 +282,7 @@ impl Look {
         let mut cut = tint(0.0, 0.0, 0.0, 1.0);
         cut.blend_mode = tiny_skia::BlendMode::Clear;
         pix.fill_path(&body, &cut, FillRule::Winding, id, None);
-        let solid = if self.plain { (1.0, 1.0) } else if glass == Glass::Clear { CLEAR } else if self.blurred { TEXT_BLURRED } else if glass == Glass::Window { WINDOW } else { TEXT };
+        let solid = if self.plain { (1.0, 1.0) } else if glass == Glass::Clear { CLEAR } else if glass == Glass::Window { if self.blurred { WINDOW_BLURRED } else { WINDOW } } else if self.blurred { TEXT_BLURRED } else { TEXT };
         let c = self.colours().surface;
         let f = |v: u8| v as f32 / 255.0;
         pix.fill_path(&body, &tint(f(c.0), f(c.1), f(c.2), if self.dark { solid.1 } else { solid.0 }), FillRule::Winding, id, None);
