@@ -1,0 +1,5 @@
+/target
+/models
+/.cargo-home
+/.claude
+/tests/run

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Spee, every state</title>
+<style>
+*{box-sizing:border-box;min-width:0}
+body{margin:0;font:15px/1.45 "Adwaita Sans",Cantarell,"Noto Sans",system-ui,sans-serif;background:#fff;color:#17181a}
+h1{font-size:26px;margin:24px 24px 2px}body>p{margin:0 24px 18px;max-width:75ch}
+.row{display:grid;grid-template-columns:230px 1fr 1fr;border-top:1px solid #c9ccd0}
+.row>div{padding:18px}.row h2{font-size:16px;margin:0 0 4px}.row small{font-size:14px;color:#5c6066;display:block}
+.l{--desk:#dfe3e4;--s:#fff;--ink:#17181a;--dim:#5c6066;--line:#b9bdc2;--key:#eceef0;--app:#fafafa}
+.d{--desk:#2f3b3d;--s:#17181a;--ink:#f5f5f3;--dim:#a9adb2;--line:#50555a;--key:#2b2e32;--app:#1e1e1e}
+.l,.d{background:var(--desk);color:var(--ink);display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:flex-end}
+.field{align-self:stretch;background:var(--app);border-radius:6px;padding:10px 14px;font-size:16px;min-height:44px}
+.field u{text-decoration-thickness:1px;text-underline-offset:.2em}.cur{display:inline-block;width:1px;height:1.1em;background:currentColor;vertical-align:-.2em}
+.strip{background:var(--s);border:1px solid var(--line);border-radius:10px;width:min(460px,100%);padding:10px 14px;position:relative;overflow:hidden}
+.strip.cap{width:min(640px,100%);padding:16px 20px 12px}
+.foot{display:flex;align-items:center;gap:12px;font-size:14px}.foot .m{flex:1;color:var(--dim)}.foot .m.full{color:var(--ink);font-size:15px}
+.words{font-size:22px;line-height:1.4;margin:0 0 10px}.words i{font-style:normal;color:var(--dim);text-decoration:underline dotted 1.5px;text-underline-offset:.24em}
+.lv{display:flex;align-items:center;gap:2px;height:20px;flex:none}.lv b{width:3px;border-radius:2px;background:var(--ink)}
+kbd{font:inherit;font-size:13px;background:var(--key);border-radius:4px;padding:1px 6px;white-space:nowrap}
+button{font:inherit;font-size:14px;color:var(--ink);background:none;border:0;padding:4px 6px;margin:-4px -6px;border-radius:6px;white-space:nowrap}
+button.p{border:1px solid var(--line);padding:5px 12px;margin:0}
+.run{position:absolute;left:0;bottom:0;height:3px;width:62%;background:var(--ink)}
+.win{background:var(--s);border:1px solid var(--line);border-radius:10px;width:min(460px,100%);padding:16px 18px}.win p{margin:0 0 14px;font-size:16px}.win div{display:flex;gap:8px;justify-content:flex-end}
+@media(max-width:900px){.row{grid-template-columns:1fr}}
+</style></head><body>
+<h1>Spee, every state</h1><p>Left: the state and when it appears. Then the same moment in the system's light and dark setting. The text and voice levels are samples.</p>
+<main id="m"></main>
+<script>{
+const lv=a=>`<span class="lv" role="img" aria-label="Voice level">${a.map(h=>`<b style="height:${h}px"></b>`).join('')}</span>`,on=lv([7,14,19,11,16]),off=lv([3,3,3,3,3]);
+const cancel='<button>Cancel <kbd>Super+Shift+Z</kbd></button>',fin='<kbd>Super+Z</kbd> to finish';
+const strip=(l,m,b='',x='',w='')=>`<div class="strip ${w?'cap':''}">${w?`<p class="words">${w}</p>`:''}<div class="foot">${l}<span class="m ${l||b?'':'full'}">${m}</span>${b}</div>${x}</div>`;
+const field=t=>`<div class="field">${t}<span class="cur"></span></div>`;
+const prob=(a,b,c='')=>`<div class="strip"><div class="foot"><span class="m full"><strong>${a}</strong><br>${b}</span>${c}</div></div>`;
+const T='I read it this morning and I think the second section is',S=[
+['First run','Once, right after the desktop\'s shortcut prompt.',strip('','Press <kbd>Super+Z</kbd> and start speaking.')],
+['Listening','The microphone is open. Nothing said yet.',field('')+strip(off,fin,cancel)],
+['Slow microphone','Only if no sound has arrived after 0.3 s, for example with Bluetooth.',field('')+strip(off,'Starting microphone',cancel)],
+['Live words','Words sit in the app, underlined until final. The level follows the voice.',field(`<u>${T} red</u>`)+strip(on,fin,cancel)],
+['Held key','While Super+Z is held down.',field(`<u>${T}</u>`)+strip(on,'Release to finish',cancel)],
+['Live words, caption','In apps that cannot show provisional text, or after switching apps. Up to three lines; dotted words may still change.',strip(on,fin,cancel,'',T+' <i>red</i>')],
+['About to finish','Silence after a tap. The line runs down; speaking cancels it.',field(`<u>${T} ready.</u>`)+strip(off,'Finishing. Keep talking to continue.',cancel,'<div class="run"></div>')],
+['Finishing','Only if the final text takes longer than 0.3 s.',field(`<u>${T} ready.</u>`)+strip(off,'Finishing',cancel)],
+['Done','The strip is gone. The text is the confirmation.',field(T+' ready. ')],
+['Could not insert','The text is on the clipboard. Stays until the next dictation or 10 s.',prob('Couldn’t insert the text here.','It’s on your clipboard. Paste it where you want it.')],
+['Password field','Nothing is recorded.',prob('This is a password field.','Spee doesn’t type into these.')],
+['Muted microphone','Clears itself when sound arrives.',prob('Your microphone is muted.','Unmute it and start talking.',cancel)],
+['No microphone','Nothing is recorded.',prob('No microphone found.','Connect one and press Super+Z again.')],
+['Microphone lost','What was heard is inserted first.',prob('The microphone was disconnected.','Everything you said before that was inserted.')],
+['Recognition failed','The words up to that point are inserted first.',prob('Speech recognition stopped.','The words so far were inserted. Check the end.')],
+['Broken installation','The speech model is missing or damaged, and repair failed.',prob('Spee’s speech model is damaged.','Install Spee again to fix it.')],
+['Last text','Opening Spee from the app menu. An ordinary window, usable by keyboard.',`<div class="win"><p>${T} ready.</p><div><button class="p">Quit Spee</button><button class="p">Copy</button></div></div>`],
+['No text yet','The same window before the first dictation.',`<div class="win"><p>No text yet. Press <kbd>Super+Z</kbd> and start speaking.</p><div><button class="p">Quit Spee</button></div></div>`],
+['No shortcut','The desktop\'s shortcut prompt was declined. The button asks again.',`<div class="win"><p>Spee needs a shortcut to start.</p><div><button class="p">Quit Spee</button><button class="p">Set shortcut</button></div></div>`]];
+document.getElementById('m').innerHTML=S.map(([h,d,x])=>`<div class="row"><div><h2>${h}</h2><small>${d}</small></div><div class="l">${x}</div><div class="d">${x}</div></div>`).join('')
+}</script></body></html>
