@@ -3,3 +3,4 @@
 /.cargo-home
 /.claude
 /tests/run
+__pycache__
