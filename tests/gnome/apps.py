@@ -38,7 +38,7 @@ with Desk() as d:
     spee = d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     wait(lambda: 'ibus' in open(RUN + '/spee.log').read(), 10, 'Spee')
     time.sleep(2)
-    d.click(843, 308)
+    d.allow()
     wait(lambda: 'shortcuts:' in open(RUN + '/spee.log').read(), 5, 'the shortcut')
 
     def dictate():
@@ -85,7 +85,7 @@ with Desk() as d:
 
     before = value[0]
     d.keys(SUPER, Z); d.say('jfk.wav'); time.sleep(4)
-    d.click(810, 751); time.sleep(0.7)
+    d.click(662, 756); time.sleep(0.7)
     check('Cancel button', value[0] == before, repr(value[0][len(before):]))
 
     d.keys(SUPER, Z); d.say('jfk.wav'); time.sleep(3)

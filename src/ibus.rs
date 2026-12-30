@@ -3,8 +3,9 @@
 
 use crate::Msg;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc::Sender, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zbus::blocking::{connection::Builder, Connection, Proxy};
 use zbus::zvariant::{ObjectPath, OwnedValue, Structure, Value};
 
@@ -16,6 +17,8 @@ const CAN_PREEDIT: u32 = 1;
 const PASSWORD: u32 = 8;
 const PIN: u32 = 9;
 const TERMINAL: u32 = 10;
+/// An app that shows provisional words moves its text cursor within this time.
+const UNSEEN: Duration = Duration::from_millis(700);
 
 #[derive(Default)]
 struct Field {
@@ -30,6 +33,8 @@ struct Field {
     lifted: bool,
     /// Text that became permanent because the user typed, until the main thread has heard of it.
     typed: Option<String>,
+    /// Since when provisional words are out without the text cursor having moved.
+    unseen: Option<Instant>,
 }
 type Shared = Arc<Mutex<Field>>;
 
@@ -84,6 +89,7 @@ impl Service {
 
 struct Engine {
     f: Shared,
+    blind: Arc<AtomicBool>,
     tx: Sender<Msg>,
 }
 
@@ -106,6 +112,7 @@ impl Engine {
         if !on {
             f.shown.clear();
             f.lifted = false;
+            f.unseen = None;
             f.cursor = false;
             f.purpose = 0;
         }
@@ -172,7 +179,12 @@ impl Engine {
     /// GNOME reports the same focus for a text field and for an empty desktop, but only a text field has a cursor.
     fn set_cursor_location(&self, _x: i32, _y: i32, _w: i32, _h: i32) {
         crate::debug(|| "cursor".into());
-        self.f.lock().unwrap().cursor = true;
+        let mut f = self.f.lock().unwrap();
+        f.cursor = true;
+        if !f.shown.is_empty() {
+            f.unseen = None;
+            self.blind.store(false, Relaxed);
+        }
     }
     fn set_surrounding_text(&self, _text: Value<'_>, _cursor: u32, _anchor: u32) {}
     fn page_up(&self) {}
@@ -230,13 +242,15 @@ fn address() -> Option<String> {
 pub struct Ibus {
     conn: Option<Connection>,
     f: Shared,
+    /// The app last used ignores provisional words. Sublime Text does, and nothing tells us but its resting cursor.
+    blind: Arc<AtomicBool>,
     tx: Sender<Msg>,
     previous: Option<String>,
 }
 
 impl Ibus {
     pub fn new(tx: Sender<Msg>) -> Ibus {
-        let mut i = Ibus { conn: None, f: Shared::default(), tx, previous: None };
+        let mut i = Ibus { conn: None, f: Shared::default(), blind: Arc::default(), tx, previous: None };
         i.connect();
         i
     }
@@ -259,7 +273,7 @@ impl Ibus {
             let c = Builder::address(a.as_str())?
                 .method_timeout(Duration::from_secs(2))
                 .serve_at("/org/freedesktop/IBus/Factory", Factory)?
-                .serve_at(ENGINE_PATH, Engine { f: self.f.clone(), tx: self.tx.clone() })?
+                .serve_at(ENGINE_PATH, Engine { f: self.f.clone(), blind: self.blind.clone(), tx: self.tx.clone() })?
                 .serve_at(ENGINE_PATH, Service)?
                 .build()?;
             c.request_name(NAME)?;
@@ -328,6 +342,9 @@ impl Ibus {
         if f.shown.is_empty() && f.cursor {
             crate::debug(|| "live words in the field".into());
         }
+        if f.unseen.is_none() && !s.is_empty() {
+            f.unseen = Some(Instant::now());
+        }
         f.shown = s.to_string();
         if !f.lifted {
             self.emit("UpdatePreeditText", &(text(s, true), s.chars().count() as u32, !s.is_empty(), 0u32));
@@ -341,7 +358,10 @@ impl Ibus {
     /// Whether the focused field can show provisional words.
     pub fn shows_words(&self) -> bool {
         let f = self.f.lock().unwrap();
-        f.focused && f.cursor && f.caps & CAN_PREEDIT != 0 && !matches!(f.purpose, PASSWORD | PIN)
+        if f.unseen.is_some_and(|t| t.elapsed() > UNSEEN) && !self.blind.swap(true, Relaxed) {
+            crate::debug(|| "the app does not show the words".into());
+        }
+        f.focused && f.cursor && f.caps & CAN_PREEDIT != 0 && !matches!(f.purpose, PASSWORD | PIN) && !self.blind.load(Relaxed)
     }
 
     /// Whether the focused field is a password field.

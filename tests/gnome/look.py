@@ -11,7 +11,7 @@ with Desk() as d:
     time.sleep(1)
     d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     time.sleep(3)
-    d.click(840, 308)
+    d.allow()
     time.sleep(0.5)
     page = '<p>'.join(['The quick brown fox jumps over the lazy dog while seven wizards box. Pack my box with five dozen liquor jugs.'] * 90)
     open(RUN + '/p.html', 'w').write(f'<style>:root{{color-scheme:light dark}}body{{font:15px sans-serif;margin:8px;columns:3}}</style>{page}')

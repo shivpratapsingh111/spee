@@ -27,7 +27,7 @@ def whole(s): return s.strip().startswith('And so my fellow Americans') and s.st
 def done(n):
     """Waits until the n-th text has arrived."""
     t = time.time()
-    while read('/out/spee.log').count('after finishing') < n and time.time() - t < 8: time.sleep(0.05)
+    while read('/out/spee.log').count('after finishing') < n and time.time() - t < 8 * float(os.environ.get('SPEE_PACE', 1)): time.sleep(0.05)
     time.sleep(0.4)
 
 

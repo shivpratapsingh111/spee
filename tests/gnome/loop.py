@@ -31,7 +31,7 @@ with Desk() as d:
     log = lambda: open(RUN + '/spee.log').read()
     wait(lambda: 'ibus' in log(), 10, 'Spee')
     time.sleep(2)
-    d.click(843, 308)  # Add
+    d.allow()  # Add
     wait(lambda: 'shortcuts:' in log(), 5, 'the shortcut')
 
     f = RUN + '/note.txt'

@@ -18,7 +18,7 @@ with Desk() as d:
     d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     log = lambda: open(RUN + '/spee.log').read()
     time.sleep(4)
-    d.click(843, 308)
+    d.allow()
     wait(lambda: 'shortcuts:' in log(), 5, 'the shortcut')
     f = RUN + '/note.txt'
     open(f, 'w').write('')

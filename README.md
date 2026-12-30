@@ -24,7 +24,7 @@ GNOME asks once whether Spee may use its shortcuts. Press **Add**.
 |---|---|
 | **Start** | Tap `Super+Z`, or hold it while you speak |
 | **Finish** | Tap again, release, or just stop talking: a line shows the seconds left |
-| **Cancel** | `Super+Shift+Z`, or click Cancel |
+| **Cancel** | `Super+Shift+Z`, or click the cross on the strip |
 | **Get your last text back** | Open Spee from the app menu |
 | **Other keys** | GNOME: Settings › Apps › Spee. KDE: System Settings › Shortcuts |
 
@@ -44,6 +44,7 @@ For 64-bit Intel, AMD and ARM computers, and Linux versions from 2022 on. 2 GB o
 
 - English only, for now.
 - **No screen reader support** in this version.
+- Sublime Text accepts dictated text but cannot show it while you speak. The words appear in the strip instead, and in the file when you finish.
 - Password fields are left alone when the app says they are one.
 - On KDE, letters you type during a dictation can get lost in some apps, such as Kate. The dictated words are safe.
 - Without a recent processor (before about 2013) text arrives one to two seconds after you finish.

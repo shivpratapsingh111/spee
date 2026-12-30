@@ -1,5 +1,6 @@
 #!/bin/bash
 # Inside the container: a hidden KDE session, then the test given as arguments.
+sleep() { command sleep "$(awk "BEGIN { print $1 * ${SPEE_PACE:-1} }")"; }; export -f sleep
 export XDG_RUNTIME_DIR=/tmp/rt LANG=C.UTF-8 XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 XDG_SESSION_TYPE=wayland \
   QT_QUICK_BACKEND=software KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 NO_AT_BRIDGE=1 \
   WAYLAND_DISPLAY=wl-kde PULSE_SERVER=unix:/tmp/pulse.sock
