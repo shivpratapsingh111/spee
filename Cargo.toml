@@ -16,7 +16,7 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 zbus = "5"
 serde = "1"
 libc = "0.2"
-x11rb = { version = "0.13", features = ["randr", "xtest"] }
+x11rb = { version = "0.13", features = ["randr", "shape", "xtest"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash", "fontconfig"] }
 

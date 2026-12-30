@@ -2,19 +2,21 @@
 //! The strip is an X11 window the window manager does not manage, so it can place itself and never takes the focus.
 
 use crate::core::{Problem, View};
-use crate::draw::{Look, Piece::*};
-use crate::Msg;
+use crate::draw::{Look, Piece::*, SHADOW};
+use crate::{Msg, Setting};
 use std::sync::{mpsc::Sender, Arc};
 use tiny_skia::Pixmap;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::properties::WmSizeHints;
-use x11rb::protocol::{randr::ConnectionExt as _, xproto::*, Event};
+use x11rb::protocol::{randr::ConnectionExt as _, shape, shape::ConnectionExt as _, xproto::*, Event};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
-const STRIP: f32 = 460.0;
+const STRIP: f32 = 476.0;
+/// Space between the glass's round ends and the text.
+const SIDE: f32 = 20.0;
 const CAPTION: f32 = 640.0;
 const MARGIN: f32 = 28.0;
 const CAPTION_LINES: usize = 3;
@@ -68,6 +70,7 @@ pub struct Ui {
     window: Option<Window_>,
     delete: Atom,
     protocols: Atom,
+    blur: Atom,
 }
 
 impl Ui {
@@ -90,8 +93,12 @@ impl Ui {
         x.create_gc(gc, strip, &CreateGCAux::new())?;
         let delete = x.intern_atom(false, b"WM_DELETE_WINDOW")?.reply()?.atom;
         let protocols = x.intern_atom(false, b"WM_PROTOCOLS")?.reply()?.atom;
-        let res = x.get_property(false, screen.root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 1 << 16)?.reply()?.value;
-        let dpi = String::from_utf8_lossy(&res).lines().find_map(|l| l.strip_prefix("Xft.dpi:")?.trim().parse::<f32>().ok());
+        // KDE, and window effects programs on X11, blur the region named here.
+        let blur = x.intern_atom(false, b"_KDE_NET_WM_BLUR_BEHIND_REGION")?.reply()?.atom;
+        let blurred = x.list_properties(screen.root)?.reply()?.atoms.contains(&blur);
+        let mut look = Look::new(scale(&x, screen.root).unwrap_or(1.0));
+        look.blurred = blurred;
+        crate::debug(|| format!("blur behind: {blurred}"));
         let x = Arc::new(x);
         let events = x.clone();
         std::thread::spawn(move || while events.wait_for_event().is_ok_and(|e| tx.send(Msg::Ui(e)).is_ok()) {});
@@ -100,7 +107,7 @@ impl Ui {
             screen,
             strip,
             gc,
-            look: Look::new(dpi.map_or(1.0, |d| (d / 96.0).max(1.0))),
+            look,
             keys: ("Super+Z".into(), "Super+Shift+Z".into()),
             size: (1, 1),
             mapped: false,
@@ -111,7 +118,19 @@ impl Ui {
             window: None,
             delete,
             protocols,
+            blur,
         })
+    }
+
+    pub fn set(&mut self, s: &Setting) {
+        match s {
+            Setting::Dark(on) => self.look.dark = *on,
+            Setting::Contrast(on) => self.look.plain = *on,
+            Setting::Still(on) => self.look.still = *on,
+            Setting::Font(f) => self.look.family.clone_from(f),
+        }
+        self.drawn = None;
+        self.paint_window();
     }
 
     /// The microphone level (RMS), smoothed on the way down.
@@ -185,7 +204,17 @@ impl Ui {
             return Ok(());
         }
         let live = matches!(view, View::Listening | View::Held);
-        let bars = [0.45, 0.8, 1.0, 0.65, 0.9].map(|w| (3.0 + 17.0 * w * if live { self.level } else { 0.0 }) as u8);
+        // With reduced motion there are only three levels.
+        let level = if self.look.still { (self.level * 2.0).round() / 2.0 } else { self.level };
+        let bars = [0.45, 0.8, 1.0, 0.65, 0.9].map(|w| (3.0 + 17.0 * w * if live { level } else { 0.0 }) as u8);
+        // Without motion the line does not shrink, so there is nothing new to draw either.
+        let view = match view {
+            View::Countdown(_, n) if self.look.still => View::Countdown(1.0, n),
+            v => v,
+        };
+        if !self.mapped {
+            self.rescale();
+        }
         if self.drawn.as_ref().is_some_and(|d| (d.0, d.1, d.2.as_str(), d.3) == (view, bars, words.0, words.1)) {
             return Ok(());
         }
@@ -193,9 +222,14 @@ impl Ui {
         let (w, h) = (pix.width() as u16, pix.height() as u16);
         if !self.mapped || self.size != (w, h) {
             let (sx, sy, sw, sh) = self.monitor()?;
-            let y = sy + sh - h as i32 - (MARGIN * self.look.scale) as i32;
+            let y = sy + sh - h as i32 - ((MARGIN - SHADOW) * self.look.scale) as i32;
             let aux = ConfigureWindowAux::new().x(sx + (sw - w as i32) / 2).y(y).width(w as u32).height(h as u32).stack_mode(StackMode::ABOVE);
             self.x.configure_window(self.strip, &aux)?;
+            // Clicks on the shadow belong to whatever is below it.
+            let m = (SHADOW * self.look.scale) as i16;
+            let glass = Rectangle { x: m, y: m, width: w - 2 * m as u16, height: h - 2 * m as u16 };
+            self.x.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, self.strip, 0, 0, &[glass])?;
+            self.x.change_property32(PropMode::REPLACE, self.strip, self.blur, AtomEnum::CARDINAL, &round_region(glass, Look::radius(glass.height as f32 / self.look.scale) * self.look.scale))?;
         }
         if !self.mapped {
             self.x.map_window(self.strip)?;
@@ -217,10 +251,27 @@ impl Ui {
         Ok(())
     }
 
-    /// The main screen: x, y, width, height.
+    /// The middle of the focused window. Wayland only tells for older apps.
+    fn focused(&self) -> Option<(i16, i16)> {
+        let a = self.x.intern_atom(true, b"_NET_ACTIVE_WINDOW").ok()?.reply().ok()?.atom;
+        let w = self.x.get_property(false, self.screen.root, a, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?.value32()?.next().filter(|w| *w != 0)?;
+        let g = self.x.get_geometry(w).ok()?.reply().ok()?;
+        let p = self.x.translate_coordinates(w, self.screen.root, g.width as i16 / 2, g.height as i16 / 2).ok()?.reply().ok()?;
+        Some((p.dst_x, p.dst_y))
+    }
+
+    /// Follows the text size and screen scaling the desktop tells X11 programs.
+    fn rescale(&mut self) {
+        if let Some(s) = scale(&self.x, self.screen.root) {
+            self.look.scale = s;
+        }
+    }
+
+    /// The screen with the focused window, or the main one: x, y, width, height.
     fn monitor(&self) -> R<(i32, i32, i32, i32)> {
         let m = self.x.randr_get_monitors(self.screen.root, true)?.reply()?.monitors;
-        let m = m.iter().find(|m| m.primary).or(m.first()).ok_or("no screen")?;
+        let focused = self.focused().and_then(|(x, y)| m.iter().find(|m| (m.x..m.x + m.width as i16).contains(&x) && (m.y..m.y + m.height as i16).contains(&y)));
+        let m = focused.or(m.iter().find(|m| m.primary)).or(m.first()).ok_or("no screen")?;
         Ok((m.x as i32, m.y as i32, m.width as i32, m.height as i32))
     }
 
@@ -230,8 +281,8 @@ impl Ui {
         self.cancel_from = 0.0;
         let message = match view {
             View::Welcome => {
-                let mut pix = self.look.panel(STRIP, 42.0);
-                self.look.pieces(&mut pix, &[Text("Press"), Key(&go), Text("and start speaking.")], 14.0, 11.0, c.ink);
+                let mut pix = self.look.panel(STRIP, 44.0);
+                self.look.pieces(&mut pix, &[Text("Press"), Key(&go), Text("and start speaking.")], SHADOW + SIDE, SHADOW + 12.0, c.ink);
                 return pix;
             }
             View::Problem(p) => Some(problem(p, &go)),
@@ -239,44 +290,50 @@ impl Ui {
             _ => None,
         };
         if let Some((a, b)) = message {
-            let mut pix = self.look.panel(STRIP, 64.0);
-            self.look.text(&mut pix, a, 14.0, 11.0, 15.0, c.ink, true);
-            self.look.text(&mut pix, &b, 14.0, 33.0, 15.0, c.ink, false);
+            let mut pix = self.look.panel(STRIP, 66.0);
+            self.look.text(&mut pix, a, SHADOW + SIDE, SHADOW + 12.0, 15.0, c.ink, true);
+            self.look.text(&mut pix, &b, SHADOW + SIDE, SHADOW + 34.0, 15.0, c.ink, false);
             if view == View::Muted {
-                self.cancel(&mut pix, &stop, STRIP, 22.0);
+                self.cancel(&mut pix, &stop, SHADOW + STRIP - SIDE, SHADOW + 23.0);
             }
             return pix;
         }
         let (mut pix, width, top) = if words.is_empty() {
-            (self.look.panel(STRIP, 42.0), STRIP, 11.0)
+            (self.look.panel(STRIP, 44.0), STRIP, SHADOW + 12.0)
         } else {
             self.caption(words, sure)
         };
-        let left = if words.is_empty() { 14.0 } else { 20.0 };
+        let left = SHADOW + if words.is_empty() { SIDE } else { 22.0 };
         for (i, b) in bars.iter().enumerate() {
             let h = *b as f32;
             self.look.round(&mut pix, left + i as f32 * 5.0, top + 10.0 - h / 2.0, 3.0, h, 1.5, c.ink);
         }
+        let left_text;
         let hint = match view {
             View::StartingMic => vec![Text("Starting microphone")],
             View::Held => vec![Text("Release to finish")],
-            View::Countdown(_) => vec![Text("Finishing. Keep talking to continue.")],
+            View::Countdown(_, n) if self.look.still => {
+                left_text = format!("Finishing in {n}. Keep talking to continue.");
+                vec![Text(&left_text)]
+            }
+            View::Countdown(..) => vec![Text("Finishing. Keep talking to continue.")],
             View::Finishing => vec![Text("Finishing")],
             _ => vec![Key(&go), Text("to finish")],
         };
         self.look.pieces(&mut pix, &hint, left + 35.0, top, c.dim);
-        self.cancel(&mut pix, &stop, width - (left - 14.0), top);
-        if let View::Countdown(share) = view {
-            // Kept inside the rounded corners.
-            let h = pix.height() as f32 / self.look.scale;
-            self.look.round(&mut pix, 10.0, h - 4.0, (width - 20.0) * share, 3.0, 1.5, c.ink);
+        self.cancel(&mut pix, &stop, 2.0 * SHADOW + width - left, top);
+        if let (View::Countdown(share, _), false) = (view, self.look.still) {
+            // Kept inside the round ends.
+            let h = pix.height() as f32 / self.look.scale - SHADOW;
+            self.look.round(&mut pix, SHADOW + 24.0, h - 6.0, (width - 48.0) * share, 2.5, 1.25, c.ink);
         }
         pix
     }
 
-    fn cancel(&mut self, pix: &mut Pixmap, stop: &str, width: f32, y: f32) {
+    /// The Cancel button, ending at `right`.
+    fn cancel(&mut self, pix: &mut Pixmap, stop: &str, right: f32, y: f32) {
         let p = [Text("Cancel"), Key(stop)];
-        let x = width - 14.0 - self.look.pieces_width(&p);
+        let x = right - self.look.pieces_width(&p);
         self.look.pieces(pix, &p, x, y, self.look.colours().ink);
         self.cancel_from = x - 8.0;
     }
@@ -287,20 +344,20 @@ impl Ui {
         if self.caption_from > sure || !words.is_char_boundary(self.caption_from) {
             self.caption_from = 0;
         }
-        let mut b = self.look.block(&words[self.caption_from..], 22.0, LINE, Some(CAPTION - 40.0));
+        let mut b = self.look.block(&words[self.caption_from..], 22.0, LINE, Some(CAPTION - 44.0));
         if b.lines > CAPTION_LINES {
             let next = self.caption_from + b.starts[b.lines - CAPTION_LINES];
             if next <= sure {
                 self.caption_from = next;
-                b = self.look.block(&words[next..], 22.0, LINE, Some(CAPTION - 40.0));
+                b = self.look.block(&words[next..], 22.0, LINE, Some(CAPTION - 44.0));
             }
         }
         let n = b.lines.clamp(1, CAPTION_LINES);
         let top = 14.0 + n as f32 * LINE + 8.0;
-        let mut pix = self.look.panel(CAPTION, top + 32.0);
+        let mut pix = self.look.panel(CAPTION, top + 34.0);
         let loose = sure.saturating_sub(self.caption_from);
-        self.look.put(&mut pix, &b, 20.0, 14.0, self.look.colours().ink, b.lines - n..b.lines, loose);
-        (pix, CAPTION, top)
+        self.look.put(&mut pix, &b, SHADOW + 22.0, SHADOW + 14.0, self.look.colours().ink, b.lines - n..b.lines, loose);
+        (pix, CAPTION, SHADOW + top)
     }
 
     // The window
@@ -445,7 +502,26 @@ impl Ui {
     }
 }
 
-/// The exact wording of mockups/states.html.
+fn scale(x: &RustConnection, root: Window) -> Option<f32> {
+    let res = x.get_property(false, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 1 << 16).ok()?.reply().ok()?.value;
+    let dpi = String::from_utf8_lossy(&res).lines().find_map(|l| l.strip_prefix("Xft.dpi:")?.trim().parse::<f32>().ok())?;
+    Some((dpi / 96.0).clamp(1.0, 4.0))
+}
+
+/// A round-ended area as a list of rectangles, one per row at the ends, so no blur shows outside the glass.
+fn round_region(r: Rectangle, radius: f32) -> Vec<u32> {
+    let (x, y, w, h) = (r.x as u32, r.y as u32, r.width as u32, r.height as u32);
+    let n = radius as u32;
+    let mut v = vec![x, y + n, w, h.saturating_sub(2 * n)];
+    for i in 0..n {
+        let d = radius - i as f32 - 0.5;
+        let cut = (radius - (radius * radius - d * d).max(0.0).sqrt()).ceil() as u32;
+        v.extend([x + cut, y + i, w - 2 * cut, 1, x + cut, y + h - 1 - i, w - 2 * cut, 1]);
+    }
+    v
+}
+
+/// The exact wording of.
 fn problem(p: Problem, key: &str) -> (&'static str, String) {
     let (a, b) = match p {
         Problem::NotInserted => ("Couldn’t insert the text here.", "It’s on your clipboard. Paste it where you want it."),

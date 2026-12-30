@@ -70,8 +70,9 @@ From any dictating state:
 
 Every state is drawn, light and dark, in `mockups/states.html`. That page also holds the exact interface text, and it is part of this spec.
 
-- **Layout.** One strip, bottom centre, 460 px wide, 28 px above the edge. As a caption it is 640 px wide with up to three lines; older lines scroll out. It never takes keyboard focus.
+- **Layout.** One strip, bottom centre, 476 px wide, 28 px above the edge. As a caption it is 640 px wide with up to three lines; older lines scroll out. It never takes keyboard focus.
 - **Type.** The system's interface font: 22 px for caption words, 14 to 15 px for the rest.
+- **Glass.** The strip is a drop of glass: round ends, a bright rim that catches the light, a soft shadow and a slightly see-through body. It is 93% solid, or 84% where the desktop blurs what is behind it (KDE), so the weakest text keeps a contrast of at least 4.5 to 1 on any background. With high contrast switched on it is solid with a strong outline.
 - **Colour.** Near-black and near-white only, following the system's light or dark setting. No accent colour.
 - **Provisional words** are underlined in the app (the app draws them), and dimmer with a dotted underline in the caption. Confirmed caption words never move when later ones change.
 - **Voice level.** Five bars driven by the real microphone. Flat means silence.
@@ -245,3 +246,4 @@ Each ends in something you can run. Untested risks come as early as possible.
 - **2026-12-30, older GNOME.** Before GNOME 48 Spee adds two custom shortcuts, which only know taps, and removes them when it ends.
 - **2026-12-30, one more file.** Where KDE's input method setting is taken by another program, `~/.local/state/spee/paste-permission` keeps the desktop's token, so the question comes only once.
 - **2026-12-30, two cores.** On a computer with two cores the engine uses both, not one.
+- **2026-12-30, liquid glass.** The owner asked for it. GNOME does not let programs like this blur what is behind them, so there the glass is only slightly see-through. The flat look is kept at git tag `m4`.
