@@ -383,7 +383,18 @@ impl<'m> Session<'m> {
         let prev = core::mem::take(&mut self.open);
         // the left context's own words are dropped
         let o0 = self.open0 as f64 / SR as f64 - 0.02;
-        let mut open: Vec<W> = all.into_iter().filter(|w| w.t >= o0).collect();
+        // Spee: but the next sentence's first word can also come out just before the cut, since every decode times words
+        // a little differently. So the frozen words end at the last one of them, found by its text near its time
+        let early = all.iter().take_while(|w| w.t < o0).count();
+        let done = match self.last_frozen.last() {
+            Some((te, l)) if self.ctx_len > 0 => {
+                let off = |i: usize| (all[i].te - te).abs();
+                let same = (0..early).filter(|&i| norm(&all[i].w) == *l && off(i) < 0.5).min_by(|&i, &j| off(i).total_cmp(&off(j)));
+                same.map(|i| i + 1).or_else(|| all.iter().position(|w| w.t >= *te)).map_or(early, |i| i.min(early))
+            }
+            _ => early,
+        };
+        let mut open: Vec<W> = all.into_iter().skip(done).collect();
         // a re-decode never takes away words that two in a row wrote: if it wrote fewer words than the last one, those
         // before its first word stay. A word only one of them wrote goes: over the first moments of a sound the model
         // often guesses words nobody said, and the next re-decode, hearing more, writes others. One that writes nothing at

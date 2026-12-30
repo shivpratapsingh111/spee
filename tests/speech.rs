@@ -23,6 +23,10 @@ fn hear(m: &Models, pcm: &[f32], piece: usize, low_cpu: bool) -> String {
     let mut s = Session::new(m, "en", Options { low_cpu, ..Default::default() }).unwrap();
     let mut events: Vec<Event> = pcm.chunks(piece).flat_map(|c| s.push(c)).collect();
     events.extend(s.finish());
+    text(events)
+}
+
+fn text(events: Vec<Event>) -> String {
     let mut words = vec![];
     for e in events {
         match e {
@@ -43,6 +47,31 @@ fn every_word_arrives() {
         assert_eq!(hear(&m, &pcm, piece, low), TEXT, "pieces of {piece}, fast mode {low}");
         println!("pieces of {piece}, fast mode {low}: {:.1} times faster than speech", pcm.len() as f64 / 16e3 / t.elapsed().as_secs_f64());
     }
+}
+
+/// Three of 90 timings lost "ask": the engine cut between the sentences, and a later pass placed the word just before
+/// the cut. The clock is a pretended one, so the engine looks at the same moments on every computer.
+#[test]
+fn next_sentence_keeps_its_first_word() {
+    use std::{cell::Cell, rc::Rc};
+    let m = models();
+    let pcm = [vec![0.0; 9591], recording()].concat();
+    let asked = Rc::new(Cell::new(0));
+    let a = asked.clone();
+    // For each piece the engine reads the clock twice around its first pass and twice around the second, which
+    // seems to take 0.2 s.
+    let clock = move || {
+        a.set(a.get() + 1);
+        if a.get() % 4 == 0 { 0.2 } else { 0.0 }
+    };
+    let mut s = Session::new(&m, "en", Options { clock: Some(Box::new(clock)), ..Default::default() }).unwrap();
+    let mut events = vec![];
+    for c in pcm.chunks(640) {
+        asked.set(0);
+        events.extend(s.push(c));
+    }
+    events.extend(s.finish());
+    assert_eq!(text(events), TEXT);
 }
 
 #[test]
