@@ -6,7 +6,9 @@ import gi
 from gi.repository import Gio, GLib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-RUN = ROOT + '/tests/run'
+# Every test process gets its own session, so tests can run side by side.
+RUN = ROOT + '/tests/run/' + os.environ.get('SPEE_RUN', 'one')
+PULSE = 'spee-pulse-' + os.environ.get('SPEE_RUN', 'one')
 LEFTCTRL, LEFTSHIFT, LEFTALT, SUPER, Z, TAB, ENTER = 29, 42, 56, 125, 44, 15, 28
 
 START = '''
@@ -20,6 +22,9 @@ exec gnome-shell --headless --virtual-monitor 1280x800 --wayland-display wl-spee
 
 
 class Desk:
+    def hush(self):
+        subprocess.run(['docker', 'exec', PULSE, 'pkill', 'paplay'], capture_output=True)
+
     def __init__(self, keep_home=False):
         self.procs = []
         if not keep_home:
@@ -55,7 +60,9 @@ class Desk:
         wait(lambda: os.path.isdir(home + '/.config/ibus/bus') and os.listdir(home + '/.config/ibus/bus'), 10, 'IBus')
         time.sleep(1)
         self.overview(False)
-        self.click(640, 400)  # the virtual mouse ignores its first click
+        # The virtual mouse and keyboard swallow their first use.
+        self.click(640, 400)
+        self.keys(LEFTSHIFT)
 
     def run(self, cmd, log, **extra):
         out = open(f'{RUN}/{log}.log', 'a')
@@ -73,7 +80,7 @@ class Desk:
     def close(self):
         for p in reversed(self.procs):
             self.end(p)
-        subprocess.run(['docker', 'rm', '-f', 'spee-pulse'], capture_output=True)
+        subprocess.run(['docker', 'rm', '-f', PULSE], capture_output=True)
 
     def __enter__(self):
         return self
@@ -123,24 +130,24 @@ class Desk:
 
     # The microphone: a silent virtual sink whose monitor is the default source.
     def mic(self):
-        subprocess.run(['docker', 'rm', '-f', 'spee-pulse'], capture_output=True)
+        subprocess.run(['docker', 'rm', '-f', PULSE], capture_output=True)
         if subprocess.run(['docker', 'image', 'inspect', 'spee-pulse'], capture_output=True).returncode:
             subprocess.run(['docker', 'build', '-q', '-t', 'spee-pulse', ROOT + '/tests/gnome'], check=True)
-        subprocess.run(['docker', 'run', '-d', '--rm', '--name', 'spee-pulse', '-v', RUN + '/pulse:/p', '-v', ROOT + '/tests/fixtures:/f:ro',
+        subprocess.run(['docker', 'run', '-d', '--rm', '--name', PULSE, '-v', RUN + '/pulse:/p', '-v', ROOT + '/tests/fixtures:/f:ro',
                         'spee-pulse', 'pulseaudio', '-n', '--exit-idle-time=-1', '--disable-shm=1',
                         '-L', 'module-native-protocol-unix auth-anonymous=1 socket=/p/s',
-                        '-L', 'module-null-sink sink_name=voice rate=48000', '-L', 'module-always-sink'], check=True, capture_output=True)
+                        '-L', 'module-null-sink sink_name=voice rate=48000'], check=True, capture_output=True)
         wait(lambda: self.pactl('set-default-source', 'voice.monitor').returncode == 0, 10, 'PulseAudio')
         # An idle virtual sink wakes up only every two seconds, unlike a microphone. A second listener keeps it awake.
-        subprocess.run(['docker', 'exec', '-d', '-e', 'PULSE_SERVER=unix:/p/s', 'spee-pulse', 'sh', '-c',
+        subprocess.run(['docker', 'exec', '-d', '-e', 'PULSE_SERVER=unix:/p/s', PULSE, 'sh', '-c',
                         'parec -d voice.monitor --latency-msec=20 > /dev/null'], check=True)
 
     def pactl(self, *a):
-        return subprocess.run(['docker', 'exec', '-e', 'PULSE_SERVER=unix:/p/s', 'spee-pulse', 'pactl', *a], capture_output=True, text=True)
+        return subprocess.run(['docker', 'exec', '-e', 'PULSE_SERVER=unix:/p/s', PULSE, 'pactl', *a], capture_output=True, text=True)
 
     def say(self, f):
         """Speaks a recording into the microphone, without waiting for it to end."""
-        return subprocess.Popen(['docker', 'exec', '-e', 'PULSE_SERVER=unix:/p/s', 'spee-pulse', 'paplay', '-d', 'voice', '/f/' + f])
+        return subprocess.Popen(['docker', 'exec', '-e', 'PULSE_SERVER=unix:/p/s', PULSE, 'paplay', '-d', 'voice', '/f/' + f])
 
 
 def wait(f, s, what):

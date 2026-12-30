@@ -99,6 +99,7 @@ impl Engine {
             return;
         }
         f.focused = on;
+        crate::debug(|| format!("focus {on}: cursor {}, caps {}, purpose {}", f.cursor, f.caps, f.purpose));
         let _ = self.tx.send(Msg::Focus(on));
         if !on {
             f.shown.clear();
@@ -160,6 +161,7 @@ impl Engine {
     fn reset(&self) {}
     /// GNOME reports the same focus for a text field and for an empty desktop, but only a text field has a cursor.
     fn set_cursor_location(&self, _x: i32, _y: i32, _w: i32, _h: i32) {
+        crate::debug(|| "cursor".into());
         self.f.lock().unwrap().cursor = true;
     }
     fn set_surrounding_text(&self, _text: Value<'_>, _cursor: u32, _anchor: u32) {}
@@ -318,6 +320,17 @@ impl Ibus {
         if !f.lifted {
             self.emit("UpdatePreeditText", &(text(s, true), s.chars().count() as u32, !s.is_empty(), 0u32));
         }
+    }
+
+    /// Whether the focused field can show provisional words.
+    pub fn shows_words(&self) -> bool {
+        let f = self.f.lock().unwrap();
+        f.focused && f.cursor && f.caps & CAN_PREEDIT != 0 && !matches!(f.purpose, PASSWORD | PIN)
+    }
+
+    /// Whether the focused field is a password field.
+    pub fn password(&self) -> bool {
+        matches!(self.f.lock().unwrap().purpose, PASSWORD | PIN)
     }
 
     /// Makes the text permanent in the focused field. False if there is no field to put it in.

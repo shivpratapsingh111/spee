@@ -3,15 +3,18 @@
 mod audio;
 mod clipboard;
 mod core;
+mod draw;
 mod engine;
 mod ibus;
 mod shortcut;
-mod strip;
+mod ui;
 
 use core::{Core, In, Out, View};
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
+use ui::{Action, Page};
+use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::OwnedValue;
 
 /// Everything the main thread reacts to.
@@ -20,21 +23,33 @@ pub enum Msg {
     /// From the audio and engine threads, with the dictation it belongs to.
     Dictation(u64, In),
     Level(f32),
-    /// The shortcut names, or None if the user declined them.
+    /// The shortcut names, or None if there is no shortcut.
     Shortcuts(Option<(String, String)>),
     Focus(bool),
     Password,
     Typed,
-    Click(f32),
-    Expose,
-    ClipboardWanted(x11rb::protocol::xproto::SelectionRequestEvent),
-    ClipboardLost,
+    Pasted(bool),
+    Ui(x11rb::protocol::Event),
+    /// Opened from the app menu, with the desktop's startup id.
+    Open(String),
 }
 
 /// Diagnostics, only with SPEE_DEBUG set. Never contains dictated words.
 pub fn debug(f: impl FnOnce() -> String) {
     if std::env::var_os("SPEE_DEBUG").is_some() {
         eprintln!("spee: {}", f());
+    }
+}
+
+const NAME: &str = "org.spee.Spee";
+const PATH: &str = "/org/spee/Spee";
+
+/// How a second start reaches the running Spee.
+struct Remote(std::sync::Mutex<Sender<Msg>>);
+#[zbus::interface(name = "org.spee.Spee")]
+impl Remote {
+    fn open(&self, startup: String) {
+        let _ = self.0.lock().unwrap().send(Msg::Open(startup));
     }
 }
 
@@ -45,21 +60,44 @@ fn models() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("models"))).unwrap_or("models".into())
 }
 
+/// Remembers that Spee was started before. The only file Spee writes; it is empty.
+fn first_start() -> bool {
+    let dir = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")));
+    let Some(f) = dir.map(|d| d.join("spee/started")) else { return false };
+    let first = !f.exists();
+    let _ = std::fs::create_dir_all(f.parent().expect("has a folder")).and_then(|_| std::fs::write(f, ""));
+    first
+}
+
 /// A desktop setting, from the settings portal.
-fn setting(c: &zbus::blocking::Connection, ns: &str, key: &str) -> Option<OwnedValue> {
-    let p = zbus::blocking::Proxy::new(c, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings").ok()?;
+fn setting(c: &Connection, ns: &str, key: &str) -> Option<OwnedValue> {
+    let p = Proxy::new(c, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings").ok()?;
     p.call("ReadOne", &(ns, key)).ok()
 }
 
+unsafe extern "C" {
+    fn malloc_trim(pad: usize) -> i32;
+}
+
 fn main() {
+    let background = std::env::args().any(|a| a == "--background");
     let (tx, rx) = channel();
-    let session = zbus::blocking::Connection::session().expect("Spee needs a desktop session");
-    let reply = session.request_name_with_flags("org.spee.Spee", zbus::fdo::RequestNameFlags::DoNotQueue.into());
+    let session = match Connection::session() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("Spee needs a desktop session: {e}"),
+    };
+    let _ = session.object_server().at(PATH, Remote(tx.clone().into()));
+    let reply = session.request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into());
     if !matches!(reply, Ok(zbus::fdo::RequestNameReply::PrimaryOwner)) {
-        eprintln!("Spee is already running.");
+        if !background {
+            let startup = std::env::var("DESKTOP_STARTUP_ID").or(std::env::var("XDG_ACTIVATION_TOKEN")).unwrap_or_default();
+            let r = Proxy::new(&session, NAME, PATH, NAME).and_then(|p| p.call_method("Open", &(startup,)).map(drop));
+            if let Err(e) = r {
+                eprintln!("Spee is running but does not answer: {e}");
+            }
+        }
         return;
     }
-
     shortcut::register(&session);
 
     let (etx, erx) = channel();
@@ -69,40 +107,48 @@ fn main() {
         let (dir, tx) = (dir.clone(), tx.clone());
         std::thread::spawn(move || engine::run(&dir, "en", erx, tx));
     }
-    match std::fs::read(dir.join("silero_vad.onnx")).map_err(|e| e.to_string()).and_then(|b| tinyasr::Vad::from_onnx(&b).map_err(String::from)) {
-        Ok(vad) => {
-            let tx = tx.clone();
-            std::thread::spawn(move || audio::run(vad, arx, etx, tx));
-        }
-        Err(e) => {
-            eprintln!("Spee's speech model is damaged ({}: {e}). Install Spee again to fix it.", dir.display());
-            return;
-        }
+    let vad = std::fs::read(dir.join("silero_vad.onnx")).ok().and_then(|b| tinyasr::Vad::from_onnx(&b).ok());
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || audio::run(vad, arx, etx, tx));
     }
 
-    // The strip first: starting X11 makes GNOME restart IBus.
-    let mut strip = strip::Strip::new(tx.clone()).map_err(|e| debug(|| format!("no strip: {e}"))).ok();
-    if let Some(s) = &mut strip {
-        s.dark = setting(&session, "org.freedesktop.appearance", "color-scheme").and_then(|v| u32::try_from(v).ok()) == Some(1);
+    // The screen first: starting X11 makes GNOME restart IBus.
+    let mut ui = ui::Ui::new(tx.clone()).map_err(|e| debug(|| format!("no strip: {e}"))).ok();
+    if let Some(u) = &mut ui {
+        u.look.dark = setting(&session, "org.freedesktop.appearance", "color-scheme").and_then(|v| u32::try_from(v).ok()) == Some(1);
         let font = setting(&session, "org.gnome.desktop.interface", "font-name").and_then(|v| String::try_from(v).ok());
         if let Some(f) = font {
-            s.family = f.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ').to_string();
+            u.look.family = f.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ').to_string();
         }
     }
-    let mut clipboard = strip.as_ref().and_then(|s| s.clipboard().ok());
+    let clipboard = clipboard::Clipboard::new().map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
     let mut ime = ibus::Ibus::new(tx.clone());
-    std::thread::spawn(move || {
-        if let Err(e) = shortcut::run(&session, &tx) {
-            eprintln!("Spee has no shortcut: {e}");
-        }
-    });
+    let (ask, asked) = channel::<()>();
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for n in 1.. {
+                if let Err(e) = shortcut::run(&session, &tx, n) {
+                    debug(|| format!("shortcut: {e}"));
+                    let _ = tx.send(Msg::Shortcuts(None));
+                }
+                if asked.recv().is_err() {
+                    return;
+                }
+            }
+        });
+    }
 
     let begin = Instant::now();
     let now = || begin.elapsed().as_secs_f64();
     let mut core = Core::new();
     let (mut id, mut pressed) = (0u64, 0.0);
-    // The words shown last, for a field that gets the focus later.
-    let mut live = String::new();
+    let (mut has_shortcut, mut asking) = (true, true);
+    // The words shown last, and how much of them is final. For a field that gets the focus later, and for the caption.
+    let (mut live, mut sure) = (String::new(), 0);
+    // Text waiting for the shortcut to be released, so its keys do not mix with the paste.
+    let mut paste: Option<(String, f64)> = None;
     loop {
         // Idle means asleep: no timer runs between dictations.
         let m = if core.idle() && core.view(now()) == View::Hidden {
@@ -110,9 +156,10 @@ fn main() {
         } else {
             rx.recv_timeout(Duration::from_millis(40))
         };
+        let mut open = None;
         let ev = match m {
             Ok(Msg::Key(e)) => {
-                if e == In::KeyDown && core.view(now()) == View::Hidden {
+                if e == In::KeyDown && matches!(core.view(now()), View::Hidden | View::Problem(_) | View::Welcome) {
                     pressed = now();
                 }
                 Some(e)
@@ -125,19 +172,23 @@ fn main() {
             }
             Ok(Msg::Dictation(..)) => None,
             Ok(Msg::Level(l)) => {
-                strip.iter_mut().for_each(|s| s.level(l));
+                ui.iter_mut().for_each(|u| u.level(l));
                 None
             }
             Ok(Msg::Shortcuts(keys)) => {
-                match (keys, &mut strip) {
-                    (Some(k), Some(s)) => s.keys = k,
-                    (None, _) => eprintln!("Spee needs a shortcut to start."),
+                has_shortcut = keys.is_some();
+                asking = false;
+                match (keys, &mut ui) {
+                    (Some(k), Some(u)) => {
+                        u.keys = k;
+                        u.close_window();
+                    }
+                    (None, _) if !background => open = Some(String::new()),
                     _ => {}
                 }
-                None
+                (has_shortcut && first_start()).then_some(In::Welcome)
             }
             Ok(Msg::Focus(on)) => {
-                debug(|| format!("focus {on}"));
                 // Terminals lose and regain the focus when a shortcut is pressed, which looks just like switching apps.
                 // Either way the words belong in the field that has the focus now.
                 if on {
@@ -150,24 +201,45 @@ fn main() {
                 live.clear();
                 Some(In::Typed)
             }
-            Ok(Msg::Click(x)) => strip.as_ref().is_some_and(|s| s.is_cancel(x)).then_some(In::Cancel),
-            Ok(Msg::Expose) => {
-                strip.iter_mut().for_each(|s| s.expose());
+            Ok(Msg::Pasted(ok)) => {
+                debug(|| format!("pasted {ok}, {:.0} ms after finishing", (now() - pressed) * 1e3));
+                Some(In::Inserted(ok))
+            }
+            Ok(Msg::Open(startup)) => {
+                open = Some(startup);
                 None
             }
-            Ok(Msg::ClipboardWanted(e)) => {
-                if let Some(Err(e)) = clipboard.as_ref().map(|c| c.answer(&e)) {
-                    debug(|| format!("clipboard: {e}"));
+            Ok(Msg::Ui(e)) => match ui.as_mut().and_then(|u| u.event(&e)) {
+                Some(Action::Cancel) => Some(In::Cancel),
+                Some(Action::Copy) => {
+                    clipboard.iter().for_each(|c| c.set(core.last()));
+                    ui.iter_mut().for_each(|u| u.copied());
+                    None
                 }
-                None
-            }
-            Ok(Msg::ClipboardLost) => {
-                clipboard.iter_mut().for_each(|c| c.lost());
-                None
-            }
+                Some(Action::SetShortcut) => {
+                    if !asking {
+                        asking = true;
+                        let _ = ask.send(());
+                    }
+                    None
+                }
+                Some(Action::Quit) => {
+                    ime.detach();
+                    return;
+                }
+                None => None,
+            },
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        if let (Some(startup), Some(u)) = (open, &mut ui) {
+            let page = match core.last() {
+                _ if !has_shortcut => Page::NoShortcut,
+                "" => Page::NoText,
+                t => Page::LastText(t.to_string()),
+            };
+            u.open_window(page, &startup);
+        }
         let mut todo: Vec<Out> = ev.map_or(vec![], |e| core.handle(now(), e));
         todo.extend(core.handle(now(), In::Tick));
         let mut i = 0;
@@ -176,6 +248,7 @@ fn main() {
                 Out::Start => {
                     id += 1;
                     live.clear();
+                    paste = None;
                     let _ = atx.send(audio::Cmd::Open(id));
                     let ok = ime.attach();
                     debug(|| format!("input method {ok} after {:.0} ms", (now() - pressed) * 1e3));
@@ -190,26 +263,39 @@ fn main() {
                     let _ = atx.send(audio::Cmd::Abort);
                     ime.detach();
                 }
-                Out::Live { text, .. } => {
+                Out::Live { text, sure: s } => {
                     live.clone_from(text);
+                    sure = *s;
                     ime.show(text);
                 }
                 Out::Insert(t) => {
                     live.clear();
+                    let password = ime.password();
                     let ok = ime.insert(t);
-                    if !ok && !clipboard.as_mut().is_some_and(|c| c.set(t.trim_end())) {
-                        debug(|| "the clipboard did not take the text".into());
-                    }
-                    debug(|| format!("inserted {ok}, {:.0} ms after finishing", (now() - pressed) * 1e3));
                     ime.detach();
-                    let more = core.handle(now(), In::Inserted(ok));
-                    todo.extend(more);
+                    if ok {
+                        debug(|| format!("inserted, {:.0} ms after finishing", (now() - pressed) * 1e3));
+                        todo.extend(core.handle(now(), In::Inserted(true)));
+                    } else if password || clipboard.is_none() {
+                        clipboard.iter().for_each(|c| c.set(t));
+                        todo.extend(core.handle(now(), In::Inserted(false)));
+                    } else {
+                        paste = Some((t.clone(), now() + 1.0));
+                    }
+                    // SAFETY: returns unused memory to the system; no arguments that could be wrong.
+                    unsafe { malloc_trim(0) };
                 }
             }
             i += 1;
         }
-        if let Some(s) = &mut strip {
-            s.show(core.view(now()));
+        if let (Some(c), true) = (&clipboard, paste.as_ref().is_some_and(|(_, by)| !core.key_down() || now() > *by)) {
+            let (t, _) = paste.take().expect("just checked");
+            let tx = tx.clone();
+            c.paste(&t, move |ok| drop(tx.send(Msg::Pasted(ok))));
+        }
+        if let Some(u) = &mut ui {
+            let words = (!live.is_empty() && !ime.shows_words()).then_some((live.as_str(), sure));
+            u.show(core.view(now()), words);
         }
     }
 }

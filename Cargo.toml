@@ -13,7 +13,7 @@ exclude = ["vendor/tinyasr"]
 tinyasr = { path = "vendor/tinyasr" }
 zbus = "5"
 serde = "1"
-x11rb = { version = "0.13", features = ["randr"] }
+x11rb = { version = "0.13", features = ["randr", "xtest"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash", "fontconfig"] }
 

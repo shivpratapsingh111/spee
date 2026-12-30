@@ -39,6 +39,8 @@ pub enum In {
     /// Suspend or screen lock.
     Leaving,
     Inserted(bool),
+    /// Show the shortcut once, on the very first start.
+    Welcome,
     Tick,
 }
 
@@ -70,6 +72,8 @@ pub enum Problem {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum View {
     Hidden,
+    /// Once, on the very first start.
+    Welcome,
     StartingMic,
     Listening,
     Held,
@@ -89,6 +93,7 @@ const NO_SPEECH: f32 = 6.0;
 const MUTED_CLOSE: f64 = 10.0;
 const PROBLEM: f64 = 10.0;
 const STALLED: f64 = 10.0;
+const INSERT_WAIT: f64 = 8.0;
 const LONGEST: f64 = 30.0 * 60.0;
 /// Silence at which the countdown starts and ends, after a complete sentence and mid-thought.
 const COMPLETE: (f32, f32) = (1.0, 2.0);
@@ -102,6 +107,7 @@ enum State {
     Finishing,
     Inserting,
     Problem(Problem),
+    Welcome,
 }
 
 #[derive(Default)]
@@ -165,6 +171,10 @@ impl Core {
         self.state == State::Idle && !self.key.down
     }
 
+    pub fn key_down(&self) -> bool {
+        self.key.down
+    }
+
     fn recording(&self) -> bool {
         matches!(self.state, State::Starting { .. } | State::Listening)
     }
@@ -203,6 +213,7 @@ impl Core {
             State::Finishing if now - self.since > 0.3 => View::Finishing,
             State::Finishing => View::Listening,
             State::Problem(p) => View::Problem(p),
+            State::Welcome => View::Welcome,
         }
     }
 
@@ -230,7 +241,7 @@ impl Core {
                     self.keep(&self.words.clone());
                     out.push(Out::Abort);
                     self.go(now, State::Idle);
-                } else if matches!(self.state, State::Problem(_)) {
+                } else if matches!(self.state, State::Problem(_) | State::Welcome) {
                     self.go(now, State::Idle);
                 }
             }
@@ -324,13 +335,18 @@ impl Core {
                     }
                 }
             }
+            In::Welcome => {
+                if self.state == State::Idle {
+                    self.go(now, State::Welcome);
+                }
+            }
             In::Tick => self.tick(now, out),
         }
     }
 
     fn press(&mut self, now: f64, out: &mut Vec<Out>) {
         match self.state {
-            State::Idle | State::Problem(_) => {
+            State::Idle | State::Problem(_) | State::Welcome => {
                 self.key.starts = true;
                 self.start(now, out);
             }
@@ -455,7 +471,9 @@ impl Core {
                 }
             }
             State::Finishing if now - self.progress > STALLED => self.engine_failed(now, out),
-            State::Problem(_) if waited > PROBLEM => self.go(now, State::Idle),
+            // The desktop never confirmed the paste.
+            State::Inserting if waited > INSERT_WAIT => self.step(now, In::Inserted(false), out),
+            State::Problem(_) | State::Welcome if waited > PROBLEM => self.go(now, State::Idle),
             _ => {}
         }
     }
@@ -759,6 +777,17 @@ mod tests {
         s.say("one").tap().tap().ev(In::Final(words("One.")));
         s.ev(In::Inserted(true));
         assert_eq!(s.take(), [Out::Finish, Out::Insert("One. ".into()), Out::Start]);
+    }
+
+    #[test]
+    fn welcome_and_unconfirmed_paste() {
+        let mut s = Sim::new();
+        s.ev(In::Welcome);
+        assert_eq!(s.view(), View::Welcome);
+        s.tap().ev(In::MicReady).say("hi").tap().ev(In::Final(words("Hi.")));
+        assert_eq!(s.take(), [Out::Start, Out::Finish, Out::Insert("Hi. ".into())]);
+        s.wait(8.1);
+        assert_eq!(s.view(), View::Problem(Problem::NotInserted));
     }
 
     #[test]
