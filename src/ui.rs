@@ -2,13 +2,14 @@
 //! The strip is an X11 window the window manager does not manage, so it can place itself and never takes the focus.
 
 use crate::core::{Problem, View};
-use crate::draw::{Glass, Look, Piece::*, SHADOW};
+use crate::draw::{ease, Glass, Look, Piece::*, SHADOW};
 use crate::window::{self, Action, Key as Press, Top};
 use crate::{languages, Msg, Setting};
 use std::sync::{mpsc::Sender, Arc};
+use std::time::Instant;
 use tiny_skia::Pixmap;
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::properties::WmSizeHints;
+use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification::UserSpecified};
 use x11rb::protocol::{randr::ConnectionExt as _, shape, shape::ConnectionExt as _, xproto::*, Event};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -25,11 +26,18 @@ const CROSS: f32 = 24.0;
 const CAPTION: f32 = 560.0;
 const MARGIN: f32 = 28.0;
 const CAPTION_LINES: usize = 3;
+/// How long the strip takes to come and to go (s).
+const COME: f32 = 0.2;
+const GO: f32 = 0.16;
 
 struct Open {
     id: Window,
     gc: Gcontext,
     size: (u16, u16),
+    /// Height of the glass in it.
+    glass: u16,
+    /// Where it opens.
+    at: (i32, i32),
     in_it: window::Window,
 }
 
@@ -48,7 +56,16 @@ pub struct Ui {
     cancel_from: f32,
     /// First byte of the caption that is still on show. It only moves on by whole lines, so words stay put.
     caption_from: usize,
+    /// When the strip came, until it is in place, and when it began to go.
+    coming: Option<Instant>,
+    going: Option<Instant>,
+    /// Its last picture.
+    face: Option<Pixmap>,
+    /// No compositing: what should be clear would be black.
+    opaque: bool,
     window: Option<Open>,
+    /// When the window's last moving picture was drawn.
+    ticked: Instant,
     pub languages: window::Languages,
     visual: Visualid,
     map: Colormap,
@@ -80,6 +97,8 @@ impl Ui {
         // KDE, and window effects programs on X11, blur the region named here.
         let blur = x.intern_atom(false, b"_KDE_NET_WM_BLUR_BEHIND_REGION")?.reply()?.atom;
         let blurred = x.list_properties(screen.root)?.reply()?.atoms.contains(&blur);
+        let composer = x.intern_atom(false, format!("_NET_WM_CM_S{n}").as_bytes())?.reply()?.atom;
+        let opaque = std::env::var_os("WAYLAND_DISPLAY").is_none() && x.get_selection_owner(composer)?.reply()?.owner == x11rb::NONE;
         let mut look = Look::new(scale(&x, screen.root).unwrap_or(1.0));
         look.blurred = blurred;
         crate::debug(|| format!("blur behind: {blurred}"));
@@ -102,7 +121,12 @@ impl Ui {
             drawn: None,
             cancel_from: 0.0,
             caption_from: 0,
+            coming: None,
+            going: None,
+            face: None,
+            opaque,
             window: None,
+            ticked: Instant::now(),
             languages: window::Languages { chosen: languages::chosen(), coming: vec![], failed: None },
             visual,
             map,
@@ -178,7 +202,25 @@ impl Ui {
     }
 
     pub fn shown(&self) -> bool {
-        self.mapped
+        self.mapped && self.going.is_none()
+    }
+
+    /// Something is moving, so `tick` has to be called for every picture.
+    pub fn moving(&self) -> bool {
+        self.coming.is_some() || self.going.is_some() || self.window.as_ref().is_some_and(|w| w.in_it.moving)
+    }
+
+    /// Draws the window's next picture. The strip gets its own from `show`.
+    pub fn tick(&mut self) {
+        // A mouse can report a thousand times a second; more pictures than the screen shows would only pile up.
+        if self.window.as_ref().is_some_and(|w| w.in_it.moving) && self.ticked.elapsed().as_millis() >= 10 {
+            let t = Instant::now();
+            let w = self.window.as_mut().expect("just checked");
+            let pix = w.in_it.next(&mut self.look, &self.keys.0, &self.languages);
+            self.put_window(pix);
+            self.ticked = Instant::now();
+            crate::debug(|| format!("motion picture took {:.1} ms", t.elapsed().as_secs_f32() * 1e3));
+        }
     }
 
     // The strip
@@ -196,13 +238,22 @@ impl Ui {
             self.level = 0.0;
             self.drawn = None;
             self.caption_from = 0;
+            self.cancel_from = 0.0;
+            self.coming = None;
             if self.mapped {
+                let left = 1.0 - ease(*self.going.get_or_insert_with(Instant::now), GO);
+                if let (Some(face), true) = (&self.face, left > 0.0 && !self.look.still) {
+                    return self.blit(self.strip, self.gc, 32, self.look.pose(face, left));
+                }
+                (self.going, self.face) = (None, None);
                 self.mapped = false;
                 self.x.unmap_window(self.strip)?;
                 self.x.flush()?;
             }
             return Ok(());
         }
+        // Back before it was gone.
+        self.going = None;
         let live = matches!(view, View::Listening | View::Held);
         // With reduced motion there are only three levels.
         let level = if self.look.still { (self.level * 2.0).round() / 2.0 } else { self.level };
@@ -215,7 +266,7 @@ impl Ui {
         if !self.mapped {
             self.rescale();
         }
-        if self.drawn.as_ref().is_some_and(|d| (d.0, d.1, d.2.as_str(), d.3) == (view, bars, words.0, words.1)) {
+        if self.coming.is_none() && self.drawn.as_ref().is_some_and(|d| (d.0, d.1, d.2.as_str(), d.3) == (view, bars, words.0, words.1)) {
             return Ok(());
         }
         let pix = self.draw(view, bars, words);
@@ -229,10 +280,16 @@ impl Ui {
         }
         let first = !self.mapped;
         if first {
+            self.coming = (!self.look.still).then(Instant::now);
             self.x.map_window(self.strip)?;
         }
         (self.size, self.mapped, self.drawn) = ((w, h), true, Some((view, bars, words.0.to_string(), words.1)));
-        self.blit(self.strip, self.gc, 32, pix)?;
+        let there = self.coming.map_or(1.0, |t| ease(t, COME));
+        // It can be seen from its first picture on.
+        let shown = if there < 1.0 { self.look.pose(&pix, 0.35 + 0.65 * there) } else { pix.clone() };
+        self.coming = self.coming.filter(|_| there < 1.0);
+        self.face = Some(pix);
+        self.blit(self.strip, self.gc, 32, shown)?;
         if first {
             // Waits for the X server, so the time in the log is the real one.
             self.x.get_input_focus()?.reply()?;
@@ -386,7 +443,7 @@ impl Ui {
         let screen = self.monitor()?;
         let mut in_it = window::Window::new(top);
         in_it.room = screen.3 as f32 / self.look.scale;
-        self.window = Some(Open { id, gc, size: (0, 0), in_it });
+        self.window = Some(Open { id, gc, size: (0, 0), glass: 0, at: (0, 0), in_it });
         let x = self.x.clone();
         let atom = |n: &[u8]| -> R<Atom> { Ok(x.intern_atom(false, n)?.reply()?.atom) };
         self.x.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, b"Spee")?;
@@ -401,9 +458,12 @@ impl Ui {
             self.x.change_property8(PropMode::REPLACE, id, atom(b"_NET_STARTUP_ID")?, atom(b"UTF8_STRING")?, startup.as_bytes())?;
         }
         let pix = self.draw_window().ok_or("no window")?;
-        let (w, h) = (pix.width() as i32, pix.height() as i32);
-        self.x.configure_window(id, &ConfigureWindowAux::new().x(screen.0 + (screen.2 - w) / 2).y(screen.1 + (screen.3 - h) / 2))?;
-        self.fit_window((w as u16, h as u16))?;
+        // The glass goes in the middle of the screen, not the room below it.
+        let o = self.window.as_mut().expect("just opened");
+        let h = ((o.in_it.glass + 2.0 * SHADOW) * self.look.scale) as i32;
+        o.at = (screen.0 + (screen.2 - pix.width() as i32) / 2, screen.1 + (screen.3 - h) / 2);
+        self.x.configure_window(id, &ConfigureWindowAux::new().x(o.at.0).y(o.at.1))?;
+        self.fit_window((pix.width() as u16, pix.height() as u16))?;
         self.x.map_window(id)?;
         // The user just asked for this window, so it may take the focus.
         self.ask_desktop(id, atom(b"_NET_ACTIVE_WINDOW")?, [2, 0, 0, 0, 0])?;
@@ -419,13 +479,23 @@ impl Ui {
 
     /// Gives the window the size of its picture.
     fn fit_window(&mut self, (w, h): (u16, u16)) -> R<()> {
-        let Some(o) = self.window.as_mut().filter(|o| o.size != (w, h)) else { return Ok(()) };
-        o.size = (w, h);
-        let id = o.id;
-        let size = Some((w as i32, h as i32));
-        WmSizeHints { min_size: size, max_size: size, ..Default::default() }.set_normal_hints(&self.x, id)?;
-        self.x.configure_window(id, &ConfigureWindowAux::new().width(w as u32).height(h as u32))?;
-        self.shape(id, (w, h))
+        let Some(o) = &mut self.window else { return Ok(()) };
+        let glass = ((o.in_it.glass + 2.0 * SHADOW) * self.look.scale) as u16;
+        let (id, new) = (o.id, o.size != (w, h));
+        if new {
+            o.size = (w, h);
+            let size = Some((w as i32, h as i32));
+            WmSizeHints { min_size: size, max_size: size, position: Some((UserSpecified, o.at.0, o.at.1)), ..Default::default() }.set_normal_hints(&self.x, id)?;
+            self.x.configure_window(id, &ConfigureWindowAux::new().width(w as u32).height(h as u32))?;
+        }
+        if std::mem::replace(&mut o.glass, glass) != glass || new {
+            self.shape(id, (w, glass))?;
+            if self.opaque {
+                let all = Rectangle { x: 0, y: 0, width: w, height: glass };
+                self.x.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &[all])?;
+            }
+        }
+        Ok(())
     }
 
     /// Clicks on the shadow belong to whatever is below it, and only the glass blurs what is behind it.
@@ -465,8 +535,13 @@ impl Ui {
 
     pub fn paint_window(&mut self) {
         if let Some(pix) = self.draw_window() {
-            let _ = self.fit_window((pix.width() as u16, pix.height() as u16));
-            let w = self.window.as_ref().expect("just drawn");
+            self.put_window(pix);
+        }
+    }
+
+    fn put_window(&mut self, pix: Pixmap) {
+        let _ = self.fit_window((pix.width() as u16, pix.height() as u16));
+        if let Some(w) = &self.window {
             let _ = self.blit(w.id, w.gc, 32, pix);
         }
     }

@@ -233,9 +233,11 @@ def part_scripts(d):
 
 def part_mouse(d):
     """The window is 420 wide and in the middle of the 1280 by 800 screen, below the 32 of GNOME's bar."""
+    subprocess.run(['gsettings', 'set', 'org.gnome.desktop.interface', 'enable-animations', 'true'], env=d.env)
     t = Test(d)
     t.open()
     f = RUN + '/home/.config/autostart/org.spee.Spee.desktop'
+    time.sleep(0.6)
     d.shot('mouse-0')
     import cairo
     def edges(n):
