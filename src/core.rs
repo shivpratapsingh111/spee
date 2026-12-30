@@ -327,8 +327,8 @@ impl Core {
                 if self.recording() || self.state == State::Finishing {
                     self.keep(&self.words.clone());
                     // Newer words may have arrived in the meantime, so count what was really shown.
-                    let n = shown.split_whitespace().count();
-                    let last = (1..=self.words.len()).find(|k| self.text(&self.words[..*k]).split_whitespace().count() >= n);
+                    let n = count(&shown);
+                    let last = (1..=self.words.len()).find(|k| count(&self.text(&self.words[..*k])) >= n);
                     // The next word starts after the middle of the last permanent one, however it is revised.
                     if let Some(w) = last.or(self.words.len().checked_sub(1)).and_then(|k| self.words.get(k.max(1) - 1)) {
                         self.cut = (w.start + w.end) / 2.0;
@@ -432,8 +432,7 @@ impl Core {
         }
         self.keep(&words);
         self.go(now, State::Inserting);
-        // A space, so the next dictation joins on neatly.
-        out.push(Out::Insert(text + " "));
+        out.push(Out::Insert(close(text)));
     }
 
     fn problem(&mut self, now: f64, p: Problem, out: &mut Vec<Out>) {
@@ -518,6 +517,41 @@ impl Core {
     }
 }
 
+/// Whether the letter belongs to a script that is written without spaces between words: Thai, Lao, Burmese, Khmer,
+/// Chinese and Japanese, with their punctuation.
+fn dense(c: char) -> bool {
+    matches!(c as u32, 0x0e00..=0x0eff | 0x1000..=0x109f | 0x1780..=0x17ff | 0x3000..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef | 0x20000..=0x3ffff)
+}
+
+/// Adds a space, so the next dictation joins on neatly, where the script uses spaces.
+pub fn close(mut s: String) -> String {
+    if !s.ends_with(dense) {
+        s.push(' ');
+    }
+    s
+}
+
+/// The number of words, or letters where words are not separated.
+fn count(s: &str) -> usize {
+    ends(s).count()
+}
+
+/// Where each word ends, or each letter where words are not separated.
+fn ends(s: &str) -> impl Iterator<Item = usize> + '_ {
+    s.char_indices().filter_map(move |(i, c)| {
+        let end = i + c.len_utf8();
+        (!c.is_whitespace() && (dense(c) || s[end..].chars().next().is_none_or(|n| n.is_whitespace() || dense(n)))).then_some(end)
+    })
+}
+
+/// What follows as many words as `before` has.
+pub fn after<'a>(s: &'a str, before: &str) -> &'a str {
+    match count(before) {
+        0 => s,
+        n => s[ends(s).nth(n - 1).unwrap_or(s.len())..].trim_start(),
+    }
+}
+
 /// Words as text. Paragraph breaks arrive as words of their own. The engine adds "..." when it thinks the speaker was
 /// cut off; the speaker did not say that.
 fn join(words: &[Word]) -> String {
@@ -539,6 +573,18 @@ fn join(words: &[Word]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_without_spaces() {
+        assert_eq!(close("Hola.".into()), "Hola. ");
+        assert_eq!(close("你好。".into()), "你好。");
+        assert_eq!(close("สวัสดี".into()), "สวัสดี");
+        assert_eq!(close("नमस्ते।".into()), "नमस्ते। ");
+        assert_eq!((count("And so  my"), count("今天 iPhone 很好。"), count("")), (3, 6, 0));
+        assert_eq!(after("And so  my\n\nfellow Americans ", "and so my"), "fellow Americans ");
+        assert_eq!(after("今天天气很好。", "今天天"), "气很好。");
+        assert_eq!((after("And so", ""), after("And so ", "a b c d")), ("And so", ""));
+    }
 
     fn words(s: &str) -> Vec<Word> {
         s.split(' ')

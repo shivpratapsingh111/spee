@@ -3,7 +3,8 @@
 
 use crate::core::{Problem, View};
 use crate::draw::{Glass, Look, Piece::*, SHADOW};
-use crate::{Msg, Setting};
+use crate::window::{self, Action, Key as Press, Top};
+use crate::{languages, Msg, Setting};
 use std::sync::{mpsc::Sender, Arc};
 use tiny_skia::Pixmap;
 use x11rb::connection::{Connection, RequestConnection};
@@ -24,40 +25,12 @@ const CROSS: f32 = 24.0;
 const CAPTION: f32 = 560.0;
 const MARGIN: f32 = 28.0;
 const CAPTION_LINES: usize = 3;
-const WINDOW: f32 = 460.0;
-const WINDOW_LINES: usize = 14;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Action {
-    Cancel,
-    Copy,
-    SetShortcut,
-    /// Adds or removes the add-on.
-    Sublime,
-    Quit,
-}
-
-/// What the window is about.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Page {
-    LastText(String),
-    NoText,
-    NoShortcut,
-}
-
-struct Window_ {
+struct Open {
     id: Window,
     gc: Gcontext,
-    page: Page,
-    copied: bool,
-    /// The add-on could not be written.
-    refused: bool,
-    focus: usize,
-    scroll: usize,
-    lines: usize,
-    /// Left edge, width and action of each button, before scaling, and the row's top.
-    buttons: Vec<(f32, f32, Action)>,
-    row: f32,
+    size: (u16, u16),
+    in_it: window::Window,
 }
 
 pub struct Ui {
@@ -75,7 +48,10 @@ pub struct Ui {
     cancel_from: f32,
     /// First byte of the caption that is still on show. It only moves on by whole lines, so words stay put.
     caption_from: usize,
-    window: Option<Window_>,
+    window: Option<Open>,
+    pub languages: window::Languages,
+    visual: Visualid,
+    map: Colormap,
     delete: Atom,
     protocols: Atom,
     blur: Atom,
@@ -127,6 +103,9 @@ impl Ui {
             cancel_from: 0.0,
             caption_from: 0,
             window: None,
+            languages: window::Languages { chosen: languages::chosen(), coming: vec![], failed: None },
+            visual,
+            map,
             delete,
             protocols,
             blur,
@@ -172,20 +151,26 @@ impl Ui {
                 let w = self.window.as_mut()?;
                 match b.detail {
                     1 => {
-                        let (x, y) = (b.event_x as f32 / scale, b.event_y as f32 / scale);
-                        if y < w.row || y > w.row + 32.0 {
-                            return None;
-                        }
-                        let i = w.buttons.iter().position(|(l, n, _)| x >= *l && x <= l + n)?;
-                        w.focus = i;
-                        Some(w.buttons[i].2)
+                        let a = w.in_it.click(b.event_x as f32 / scale, b.event_y as f32 / scale);
+                        return self.pressed(a, Some(b));
                     }
-                    4 | 5 => {
-                        self.scroll(if b.detail == 5 { 3 } else { -3 });
-                        None
-                    }
-                    _ => None,
+                    4 | 5 => w.in_it.scroll(if b.detail == 5 { 2 } else { -2 }),
+                    _ => return None,
                 }
+                self.paint_window();
+                None
+            }
+            Event::MotionNotify(m) => {
+                if self.window.as_mut()?.in_it.hover(m.event_x as f32 / scale, m.event_y as f32 / scale) {
+                    self.paint_window();
+                }
+                None
+            }
+            Event::LeaveNotify(_) => {
+                if self.window.as_mut()?.in_it.hover(-1.0, -1.0) {
+                    self.paint_window();
+                }
+                None
             }
             Event::KeyPress(k) => self.window_key(k),
             _ => None,
@@ -240,11 +225,7 @@ impl Ui {
             let y = sy + sh - h as i32 - ((MARGIN - SHADOW) * self.look.scale) as i32;
             let aux = ConfigureWindowAux::new().x(sx + (sw - w as i32) / 2).y(y).width(w as u32).height(h as u32).stack_mode(StackMode::ABOVE);
             self.x.configure_window(self.strip, &aux)?;
-            // Clicks on the shadow belong to whatever is below it.
-            let m = (SHADOW * self.look.scale) as i16;
-            let glass = Rectangle { x: m, y: m, width: w - 2 * m as u16, height: h - 2 * m as u16 };
-            self.x.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, self.strip, 0, 0, &[glass])?;
-            self.x.change_property32(PropMode::REPLACE, self.strip, self.blur, AtomEnum::CARDINAL, &round_region(glass, Look::radius(glass.height as f32 / self.look.scale) * self.look.scale))?;
+            self.shape(self.strip, (w, h))?;
         }
         let first = !self.mapped;
         if first {
@@ -308,7 +289,7 @@ impl Ui {
                 self.look.pieces(&mut pix, &p, SHADOW + SIDE, SHADOW + 10.0, ink);
                 return pix;
             }
-            View::Problem(p) => Some(problem(p, &go)),
+            View::Problem(p) => Some(problem(p, &go, self.languages.chosen)),
             View::Muted => Some(("Your microphone is muted.", "Unmute it and start talking.".to_string())),
             _ => None,
         };
@@ -387,43 +368,81 @@ impl Ui {
     // The window
 
     /// Opens the window, or brings it up to date. `startup` lets the desktop give it the focus.
-    pub fn open_window(&mut self, page: Page, startup: &str) {
+    pub fn open_window(&mut self, top: Top, startup: &str) {
         self.close_window();
-        if let Err(e) = self.try_open(page, startup) {
+        if let Err(e) = self.try_open(top, startup) {
             crate::debug(|| format!("window: {e}"));
         }
     }
 
-    fn try_open(&mut self, page: Page, startup: &str) -> R<()> {
+    fn try_open(&mut self, top: Top, startup: &str) -> R<()> {
+        self.rescale();
+        self.look.find_fonts();
         let (id, gc) = (self.x.generate_id()?, self.x.generate_id()?);
-        let s = &self.screen;
-        let aux = CreateWindowAux::new()
-            .background_pixel(if self.look.dark { s.black_pixel } else { s.white_pixel })
-            .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::KEY_PRESS);
-        self.x.create_window(s.root_depth, id, s.root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, s.root_visual, &aux)?;
+        let events = EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::KEY_PRESS | EventMask::POINTER_MOTION | EventMask::LEAVE_WINDOW;
+        let aux = CreateWindowAux::new().colormap(self.map).border_pixel(0).background_pixel(0).event_mask(events);
+        self.x.create_window(32, id, self.screen.root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, self.visual, &aux)?;
         self.x.create_gc(gc, id, &CreateGCAux::new())?;
-        self.window = Some(Window_ { id, gc, page, copied: false, refused: false, focus: 0, scroll: 0, lines: 0, buttons: vec![], row: 0.0 });
-        let pix = self.draw_window().ok_or("no window")?;
-        let (w, h) = (pix.width(), pix.height());
-        let (sx, sy, sw, sh) = self.monitor()?;
-        let at = (sx + (sw - w as i32) / 2, sy + (sh - h as i32) / 2);
-        self.x.configure_window(id, &ConfigureWindowAux::new().x(at.0).y(at.1).width(w).height(h))?;
-        let size = Some((w as i32, h as i32));
-        WmSizeHints { min_size: size, max_size: size, ..Default::default() }.set_normal_hints(&self.x, id)?;
+        let screen = self.monitor()?;
+        let mut in_it = window::Window::new(top);
+        in_it.room = screen.3 as f32 / self.look.scale;
+        self.window = Some(Open { id, gc, size: (0, 0), in_it });
+        let x = self.x.clone();
+        let atom = |n: &[u8]| -> R<Atom> { Ok(x.intern_atom(false, n)?.reply()?.atom) };
         self.x.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, b"Spee")?;
         self.x.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"org.spee.Spee\0org.spee.Spee\0")?;
         self.x.change_property32(PropMode::REPLACE, id, self.protocols, AtomEnum::ATOM, &[self.delete])?;
+        // The glass has its own head, so no frame from the desktop, which must also know how much is only shadow.
+        let motif = atom(b"_MOTIF_WM_HINTS")?;
+        self.x.change_property32(PropMode::REPLACE, id, motif, motif, &[2, 0, 0, 0, 0])?;
+        let m = (SHADOW * self.look.scale) as u32;
+        self.x.change_property32(PropMode::REPLACE, id, atom(b"_GTK_FRAME_EXTENTS")?, AtomEnum::CARDINAL, &[m; 4])?;
         if !startup.is_empty() {
-            let (sid, utf8) = (self.x.intern_atom(false, b"_NET_STARTUP_ID")?.reply()?.atom, self.x.intern_atom(false, b"UTF8_STRING")?.reply()?.atom);
-            self.x.change_property8(PropMode::REPLACE, id, sid, utf8, startup.as_bytes())?;
+            self.x.change_property8(PropMode::REPLACE, id, atom(b"_NET_STARTUP_ID")?, atom(b"UTF8_STRING")?, startup.as_bytes())?;
         }
+        let pix = self.draw_window().ok_or("no window")?;
+        let (w, h) = (pix.width() as i32, pix.height() as i32);
+        self.x.configure_window(id, &ConfigureWindowAux::new().x(screen.0 + (screen.2 - w) / 2).y(screen.1 + (screen.3 - h) / 2))?;
+        self.fit_window((w as u16, h as u16))?;
         self.x.map_window(id)?;
         // The user just asked for this window, so it may take the focus.
-        let active = self.x.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
-        let ask = ClientMessageEvent::new(32, id, active, [2, 0, 0, 0, 0]);
+        self.ask_desktop(id, atom(b"_NET_ACTIVE_WINDOW")?, [2, 0, 0, 0, 0])?;
+        Ok(())
+    }
+
+    fn ask_desktop(&self, id: Window, what: Atom, how: [u32; 5]) -> R<()> {
+        let ask = ClientMessageEvent::new(32, id, what, how);
         self.x.send_event(false, self.screen.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ask)?;
         self.x.flush()?;
         Ok(())
+    }
+
+    /// Gives the window the size of its picture.
+    fn fit_window(&mut self, (w, h): (u16, u16)) -> R<()> {
+        let Some(o) = self.window.as_mut().filter(|o| o.size != (w, h)) else { return Ok(()) };
+        o.size = (w, h);
+        let id = o.id;
+        let size = Some((w as i32, h as i32));
+        WmSizeHints { min_size: size, max_size: size, ..Default::default() }.set_normal_hints(&self.x, id)?;
+        self.x.configure_window(id, &ConfigureWindowAux::new().width(w as u32).height(h as u32))?;
+        self.shape(id, (w, h))
+    }
+
+    /// Clicks on the shadow belong to whatever is below it, and only the glass blurs what is behind it.
+    fn shape(&self, id: Window, (w, h): (u16, u16)) -> R<()> {
+        let m = (SHADOW * self.look.scale) as i16;
+        let glass = Rectangle { x: m, y: m, width: w - 2 * m as u16, height: h - 2 * m as u16 };
+        self.x.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[glass])?;
+        let region = round_region(glass, Look::radius(glass.height as f32 / self.look.scale) * self.look.scale);
+        self.x.change_property32(PropMode::REPLACE, id, self.blur, AtomEnum::CARDINAL, &region)?;
+        Ok(())
+    }
+
+    /// The user takes the window by its head.
+    fn drag(&self, id: Window, b: &ButtonPressEvent) -> R<()> {
+        self.x.ungrab_pointer(x11rb::CURRENT_TIME)?;
+        let how = self.x.intern_atom(false, b"_NET_WM_MOVERESIZE")?.reply()?.atom;
+        self.ask_desktop(id, how, [b.root_x as u32, b.root_y as u32, 8, 1, 1])
     }
 
     pub fn close_window(&mut self) {
@@ -434,110 +453,78 @@ impl Ui {
     }
 
     pub fn copied(&mut self) {
-        if let Some(w) = &mut self.window {
-            w.copied = true;
-        }
+        self.window.iter_mut().for_each(|w| w.in_it.copied());
         self.paint_window();
     }
 
+    /// Whether Sublime Text's add-on could be written.
     pub fn sublime(&mut self, ok: bool) {
-        if let Some(w) = &mut self.window {
-            w.refused = !ok;
-        }
+        self.window.iter_mut().for_each(|w| w.in_it.refused(!ok));
         self.paint_window();
     }
 
-    fn paint_window(&mut self) {
+    pub fn paint_window(&mut self) {
         if let Some(pix) = self.draw_window() {
+            let _ = self.fit_window((pix.width() as u16, pix.height() as u16));
             let w = self.window.as_ref().expect("just drawn");
-            let _ = self.blit(w.id, w.gc, self.screen.root_depth, pix);
+            let _ = self.blit(w.id, w.gc, 32, pix);
         }
     }
 
-    fn scroll(&mut self, by: isize) {
-        if let Some(w) = &mut self.window {
-            w.scroll = w.scroll.saturating_add_signed(by).min(w.lines.saturating_sub(WINDOW_LINES));
+    fn draw_window(&mut self) -> Option<Pixmap> {
+        Some(self.window.as_mut()?.in_it.draw(&mut self.look, &self.keys.0, &self.languages))
+    }
+
+    /// Something in the window was pressed. Returns what the main thread has to do.
+    fn pressed(&mut self, a: Option<Action>, b: Option<&ButtonPressEvent>) -> Option<Action> {
+        match (a, b) {
+            (Some(Action::Close), _) => {
+                self.close_window();
+                None
+            }
+            (Some(Action::Drag), Some(b)) => {
+                let _ = self.drag(self.window.as_ref()?.id, b);
+                None
+            }
+            (a, _) => {
+                self.paint_window();
+                a
+            }
         }
-        self.paint_window();
     }
 
     fn window_key(&mut self, k: &KeyPressEvent) -> Option<Action> {
         crate::debug(|| format!("window key {}", k.detail));
-        let shift = u16::from(k.state) & u16::from(KeyButMask::SHIFT) != 0;
-        let ctrl = u16::from(k.state) & u16::from(KeyButMask::CONTROL) != 0;
-        let w = self.window.as_mut()?;
-        let n = w.buttons.len();
+        let held = |m: KeyButMask| u16::from(k.state) & u16::from(m) != 0;
+        let (shift, ctrl) = (held(KeyButMask::SHIFT), held(KeyButMask::CONTROL));
         // Key positions are the same on every Linux X server.
-        match k.detail {
-            9 => self.close_window(),
-            // Tab, Left, Right
-            23 | 113 | 114 => {
-                w.focus = (w.focus + if shift || k.detail == 113 { n - 1 } else { 1 }) % n;
-                self.paint_window();
-            }
-            // Enter, Space
-            36 | 65 | 104 => return Some(w.buttons[w.focus].2),
-            111 => self.scroll(-1),
-            116 => self.scroll(1),
-            112 => self.scroll(1 - WINDOW_LINES as isize),
-            117 => self.scroll(WINDOW_LINES as isize - 1),
-            54 if ctrl => return w.buttons.iter().find(|b| b.2 == Action::Copy).map(|b| b.2),
-            _ => {}
-        }
-        None
+        let press = match k.detail {
+            9 => Press::Escape,
+            23 if shift => Press::Previous,
+            23 => Press::Next,
+            36 | 104 => Press::Press,
+            22 => Press::Erase,
+            119 => Press::Remove,
+            111 => Press::Up,
+            116 => Press::Down,
+            112 => Press::PageUp,
+            117 => Press::PageDown,
+            54 if ctrl => Press::Copy,
+            code => Press::Letter(self.letter(code, shift)?),
+        };
+        let a = self.window.as_mut()?.in_it.key(press);
+        self.pressed(a, None)
     }
 
-    fn draw_window(&mut self) -> Option<Pixmap> {
-        const LINE: f32 = 23.0;
-        let w = self.window.as_ref()?;
-        let c = self.look.colours();
-        let go = self.keys.0.clone();
-        let (text, mut buttons): (Option<&str>, Vec<(&str, Action)>) = match &w.page {
-            Page::LastText(t) => (Some(t), vec![(if w.copied { "Copied" } else { "Copy" }, Action::Copy), ("Quit Spee", Action::Quit)]),
-            Page::NoText => (None, vec![("Quit Spee", Action::Quit)]),
-            Page::NoShortcut => (Some("Spee needs a shortcut to start."), vec![("Set shortcut", Action::SetShortcut), ("Quit Spee", Action::Quit)]),
-        };
-        if let (Some(there), false) = (crate::sublime::added(), w.page == Page::NoShortcut) {
-            let label = match (w.refused, there) {
-                (true, _) => "Couldn’t add to Sublime Text",
-                (_, true) => "Remove from Sublime Text",
-                _ => "Add to Sublime Text",
-            };
-            buttons.push((label, Action::Sublime));
+    /// What the key writes, for the letters X names by their Unicode or Latin number.
+    fn letter(&self, code: u8, shift: bool) -> Option<char> {
+        let m = self.x.get_keyboard_mapping(code, 1).ok()?.reply().ok()?;
+        let sym = m.keysyms.get(usize::from(shift)).filter(|s| **s != 0).or(m.keysyms.first())?;
+        match sym {
+            0x20..=0x7e | 0xa0..=0xff => char::from_u32(*sym),
+            0x0100_0100..=0x0110_ffff => char::from_u32(sym - 0x0100_0000),
+            _ => None,
         }
-        let block = text.map(|t| self.look.block(t, 16.0, LINE, Some(WINDOW - 36.0)));
-        let lines = block.as_ref().map_or(1, |b| b.lines).max(1);
-        let shown = lines.min(WINDOW_LINES);
-        let row = 16.0 + shown as f32 * LINE + 14.0;
-        let mut pix = self.look.canvas(WINDOW, row + 48.0);
-        pix.fill(tiny_skia::Color::from_rgba8(c.surface.0, c.surface.1, c.surface.2, 255));
-        let from = w.scroll.min(lines - shown);
-        match &block {
-            Some(b) => drop(self.look.put(&mut pix, b, 18.0, 16.0, c.ink, from..from + shown, usize::MAX)),
-            None => drop(self.look.pieces(&mut pix, &[Text("No text yet. Press"), Key(&go), Text("and start speaking.")], 18.0, 17.0, c.ink)),
-        }
-        if lines > shown {
-            let track = shown as f32 * LINE;
-            let h = track * shown as f32 / lines as f32;
-            let y = 16.0 + (track - h) * from as f32 / (lines - shown) as f32;
-            self.look.round(&mut pix, WINDOW - 9.0, y, 4.0, h, 2.0, c.line);
-        }
-        // The first button is the main one, at the right end.
-        let (mut x, mut placed) = (WINDOW - 18.0, vec![]);
-        for (i, (label, action)) in buttons.into_iter().enumerate() {
-            let n = self.look.width(label, 14.0) + 26.0;
-            x -= n;
-            self.look.outline(&mut pix, x, row, n, 32.0, 6.0, c.line, 1.0);
-            if i == w.focus {
-                self.look.outline(&mut pix, x, row, n, 32.0, 6.0, c.ink, 2.0);
-            }
-            self.look.text(&mut pix, label, x + 13.0, row + 6.0, 14.0, c.ink, false);
-            placed.push((x, n, action));
-            x -= 10.0;
-        }
-        let w = self.window.as_mut()?;
-        (w.buttons, w.row, w.lines) = (placed, row, lines);
-        Some(pix)
     }
 }
 
@@ -561,13 +548,14 @@ fn round_region(r: Rectangle, radius: f32) -> Vec<u32> {
 }
 
 /// The exact wording of.
-fn problem(p: Problem, key: &str) -> (&'static str, String) {
+fn problem(p: Problem, key: &str, l: &languages::Language) -> (&'static str, String) {
     let (a, b) = match p {
         Problem::NotInserted => ("Couldn’t insert the text here.", "It’s on your clipboard. Paste it where you want it."),
         Problem::Password => ("This is a password field.", "Spee doesn’t type into these."),
         Problem::NoMic => return ("No microphone found.", format!("Connect one and press {key} again.")),
         Problem::MicLost => ("The microphone was disconnected.", "Everything you said before that was inserted."),
         Problem::EngineFailed => ("Speech recognition stopped.", "The words so far were inserted. Check the end."),
+        Problem::ModelDamaged if !l.comes_with_spee() => return ("This language needs to be downloaded again.", format!("Open Spee and pick {}.", l.name)),
         Problem::ModelDamaged => ("Spee’s speech model is damaged.", "Install Spee again to fix it."),
     };
     (a, b.to_string())
