@@ -244,3 +244,4 @@ Each ends in something you can run. Untested risks come as early as possible.
 - **2026-12-30, X11 while holding.** X11 takes the keyboard focus from the app while the shortcut is held, so there the words show in the caption. After a tap they show in the field.
 - **2026-12-30, older GNOME.** Before GNOME 48 Spee adds two custom shortcuts, which only know taps, and removes them when it ends.
 - **2026-12-30, one more file.** Where KDE's input method setting is taken by another program, `~/.local/state/spee/paste-permission` keeps the desktop's token, so the question comes only once.
+- **2026-12-30, two cores.** On a computer with two cores the engine uses both, not one.

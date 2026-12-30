@@ -38,6 +38,8 @@ pub enum In {
     Typed,
     /// Suspend or screen lock.
     Leaving,
+    /// Awake and unlocked again.
+    Back,
     Inserted(bool),
     /// Show the shortcut once, on the very first start.
     Welcome,
@@ -123,6 +125,8 @@ struct Key {
 pub struct Core {
     state: State,
     since: f64,
+    /// Asleep or locked, so nobody can read a message.
+    away: bool,
     began: f64,
     key: Key,
     words: Vec<Word>,
@@ -145,6 +149,7 @@ impl Core {
         Core {
             state: State::Idle,
             since: 0.0,
+            away: false,
             began: 0.0,
             key: Key::default(),
             words: vec![],
@@ -165,6 +170,11 @@ impl Core {
     /// The last text, inserted or cancelled. Kept in memory only.
     pub fn last(&self) -> &str {
         &self.last
+    }
+
+    /// Whether words could still be lost if the computer slept now.
+    pub fn busy(&self) -> bool {
+        !matches!(self.state, State::Idle | State::Problem(_) | State::Welcome)
     }
 
     pub fn idle(&self) -> bool {
@@ -321,7 +331,15 @@ impl Core {
                     }
                 }
             }
+            In::Back => {
+                self.away = false;
+                // The message waited for the user.
+                if let State::Problem(_) = self.state {
+                    self.since = now;
+                }
+            }
             In::Leaving => {
+                self.away = true;
                 if self.recording() {
                     self.finish(now, out);
                 }
@@ -473,7 +491,7 @@ impl Core {
             State::Finishing if now - self.progress > STALLED => self.engine_failed(now, out),
             // The desktop never confirmed the paste.
             State::Inserting if waited > INSERT_WAIT => self.step(now, In::Inserted(false), out),
-            State::Problem(_) | State::Welcome if waited > PROBLEM => self.go(now, State::Idle),
+            State::Problem(_) | State::Welcome if waited > PROBLEM && !self.away => self.go(now, State::Idle),
             _ => {}
         }
     }
@@ -798,6 +816,17 @@ mod tests {
         let mut s = Sim::listening();
         s.say("long").wait(1801.0);
         assert_eq!(s.take()[0], Out::Finish);
+    }
+
+    #[test]
+    fn a_message_waits_for_the_user() {
+        let mut s = Sim::listening();
+        s.say("bye").ev(In::Leaving).ev(In::Final(words("bye"))).ev(In::Inserted(false)).wait(3600.0);
+        assert_eq!(s.view(), View::Problem(Problem::NotInserted));
+        s.ev(In::Back).wait(9.0);
+        assert_eq!(s.view(), View::Problem(Problem::NotInserted));
+        s.wait(2.0);
+        assert_eq!(s.view(), View::Hidden);
     }
 
     #[test]

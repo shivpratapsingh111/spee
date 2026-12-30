@@ -22,7 +22,8 @@ fn load(dir: &Path) -> Result<Models, &'static str> {
     let mut m = Models::load_file(dir.join("en-ru-uk.tzf"), dir.join("silero_vad.onnx"))?;
     m.set_para_file(Some(&dir.join("tinypar.tpar")))?;
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    m.set_threads((cores / 2).clamp(1, 4));
+    // Half, because many count twice, but both of only two.
+    m.set_threads((cores / 2).clamp(cores.min(2), 4));
     Ok(m)
 }
 
@@ -41,6 +42,7 @@ pub fn run(dir: &Path, lang: &str, rx: Receiver<Cmd>, tx: Sender<Msg>) {
             Ok(_) => continue,
             Err(RecvTimeoutError::Timeout) => {
                 models = None;
+                trim();
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -56,7 +58,14 @@ pub fn run(dir: &Path, lang: &str, rx: Receiver<Cmd>, tx: Sender<Msg>) {
             let _ = tx.send(Msg::Dictation(id, In::EngineFailed));
             models = None;
         }
+        trim();
     }
+}
+
+/// Gives memory that is no longer used back to the system.
+fn trim() {
+    // SAFETY: only touches the allocator's own free memory.
+    unsafe { libc::malloc_trim(0) };
 }
 
 fn dictate(m: &Models, lang: &str, id: u64, slow: &mut bool, rx: &Receiver<Cmd>, tx: &Sender<Msg>) {
