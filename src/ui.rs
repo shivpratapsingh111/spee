@@ -32,6 +32,8 @@ pub enum Action {
     Cancel,
     Copy,
     SetShortcut,
+    /// Adds or removes the add-on.
+    Sublime,
     Quit,
 }
 
@@ -48,6 +50,8 @@ struct Window_ {
     gc: Gcontext,
     page: Page,
     copied: bool,
+    /// The add-on could not be written.
+    refused: bool,
     focus: usize,
     scroll: usize,
     lines: usize,
@@ -398,7 +402,7 @@ impl Ui {
             .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::KEY_PRESS);
         self.x.create_window(s.root_depth, id, s.root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, s.root_visual, &aux)?;
         self.x.create_gc(gc, id, &CreateGCAux::new())?;
-        self.window = Some(Window_ { id, gc, page, copied: false, focus: 0, scroll: 0, lines: 0, buttons: vec![], row: 0.0 });
+        self.window = Some(Window_ { id, gc, page, copied: false, refused: false, focus: 0, scroll: 0, lines: 0, buttons: vec![], row: 0.0 });
         let pix = self.draw_window().ok_or("no window")?;
         let (w, h) = (pix.width(), pix.height());
         let (sx, sy, sw, sh) = self.monitor()?;
@@ -432,6 +436,13 @@ impl Ui {
     pub fn copied(&mut self) {
         if let Some(w) = &mut self.window {
             w.copied = true;
+        }
+        self.paint_window();
+    }
+
+    pub fn sublime(&mut self, ok: bool) {
+        if let Some(w) = &mut self.window {
+            w.refused = !ok;
         }
         self.paint_window();
     }
@@ -481,11 +492,19 @@ impl Ui {
         let w = self.window.as_ref()?;
         let c = self.look.colours();
         let go = self.keys.0.clone();
-        let (text, buttons): (Option<&str>, Vec<(&str, Action)>) = match &w.page {
+        let (text, mut buttons): (Option<&str>, Vec<(&str, Action)>) = match &w.page {
             Page::LastText(t) => (Some(t), vec![(if w.copied { "Copied" } else { "Copy" }, Action::Copy), ("Quit Spee", Action::Quit)]),
             Page::NoText => (None, vec![("Quit Spee", Action::Quit)]),
             Page::NoShortcut => (Some("Spee needs a shortcut to start."), vec![("Set shortcut", Action::SetShortcut), ("Quit Spee", Action::Quit)]),
         };
+        if let (Some(there), false) = (crate::sublime::added(), w.page == Page::NoShortcut) {
+            let label = match (w.refused, there) {
+                (true, _) => "Couldn’t add to Sublime Text",
+                (_, true) => "Remove from Sublime Text",
+                _ => "Add to Sublime Text",
+            };
+            buttons.push((label, Action::Sublime));
+        }
         let block = text.map(|t| self.look.block(t, 16.0, LINE, Some(WINDOW - 36.0)));
         let lines = block.as_ref().map_or(1, |b| b.lines).max(1);
         let shown = lines.min(WINDOW_LINES);

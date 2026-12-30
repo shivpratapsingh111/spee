@@ -104,6 +104,7 @@ microphone → audio thread → fixed buffer → engine thread → words → mai
 | `audio` | Microphone, conversion to 16 kHz mono, level, mute and disconnection |
 | `shortcut` | Shortcut portal, X11 key grab, older-GNOME fallback |
 | `insert` | Input method, paste, clipboard |
+| `sublime` | Sublime Text's add-on: adding, removing and talking to it |
 | `strip` | Drawing and placing the strip and the Last text window |
 | `update` | Daily check, signature, swap and rollback |
 
@@ -256,3 +257,5 @@ Each ends in something you can run. Untested risks come as early as possible.
 - **2026-12-30, smaller strip.** After the owner's first real use: a small, clearer pill without shortcut hints. How to finish is said once, in the welcome message.
 - **2026-12-30, apps that ignore live words.** Sublime Text accepts text but silently drops provisional words. An app that shows them moves its text cursor, so when the cursor rests for 0.7 seconds the words go to the caption.
 - **2026-12-30, sound on its way.** Finishing now waits for sound the audio server has not delivered yet, so a slow microphone does not clip the last word.
+- **2026-12-30, Sublime Text add-on.** The owner wants live words in the file itself. Sublime Text drops provisional words, tells the desktop there is no text before its cursor (so replacing text is refused), and reports neither deletions nor clicks (so correcting with Backspace could hit other text). A small add-on (`packaging/Spee.py`) knows which words are Spee's and changes only those. The owner chose that it is added with a button in Spee's window, never by itself. Spee talks to it over a socket in the session's private folder and goes on as before whenever it does not answer in time.
+- **2026-12-30, a lost first word.** In 3 of 90 timings the engine dropped the first word of a sentence that followed another without a pause: it cut between the two, and a later pass placed that word just before the cut. The pinned engine copy now carries one change of ours for this, marked "Spee:" in `session.rs`; with it, 0 of 90. The test `next_sentence_keeps_its_first_word` keeps it that way. Carry the change over when the engine is updated.

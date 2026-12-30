@@ -44,7 +44,7 @@ For 64-bit Intel, AMD and ARM computers, and Linux versions from 2022 on. 2 GB o
 
 - English only, for now.
 - **No screen reader support** in this version.
-- Sublime Text accepts dictated text but cannot show it while you speak. The words appear in the strip instead, and in the file when you finish.
+- **Sublime Text** needs a small add-on to show words while you speak: open Spee from the app menu and press **Add to Sublime Text**. It is one file in Sublime's `Packages/Spee` folder, talks only to Spee on your computer, and the same button removes it. Without it, the words appear in the strip, and in the file when you finish. If the words still appear in the strip after adding it, restart Sublime Text.
 - Password fields are left alone when the app says they are one.
 - On KDE, letters you type during a dictation can get lost in some apps, such as Kate. The dictated words are safe.
 - Without a recent processor (before about 2013) text arrives one to two seconds after you finish.
@@ -52,7 +52,7 @@ For 64-bit Intel, AMD and ARM computers, and Linux versions from 2022 on. 2 GB o
 
 ## Uninstall
 
-`spee --uninstall`, or `sudo apt remove spee` for the `.deb`.
+`spee --uninstall`. For the `.deb`, then also `sudo apt remove spee`.
 
 To stop automatic updates: `touch ~/.local/share/spee/no-updates`. Spee asks GitHub for the newest version once a day and sends nothing about you.
 

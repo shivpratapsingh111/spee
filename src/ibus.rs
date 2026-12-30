@@ -344,6 +344,8 @@ impl Ibus {
         }
         if f.unseen.is_none() && !s.is_empty() {
             f.unseen = Some(Instant::now());
+        } else if s.is_empty() {
+            f.unseen = None;
         }
         f.shown = s.to_string();
         if !f.lifted {
