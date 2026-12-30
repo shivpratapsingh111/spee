@@ -4,3 +4,9 @@
 /.claude
 /tests/run
 __pycache__
+
+# Working notes, kept on this computer only
+/PROMPT.md
+/DECISIONS.md
+/experiments
+/mockups/look.html

@@ -6,7 +6,7 @@ Spee is on-device English dictation for Linux, powered by TinyASR. Press `Super+
 
 Priorities, highest first: never lose words, no human intervention, feels instant, runs nearly anywhere, private.
 
-"Tested" below means it was run in Phase 2 on the owner's computer (Debian 13, GNOME 48.7, Ryzen 7 7735HS) or, for KDE, with KWin 6.3 in a container. Everything else is a plan. Reasons and rejected options are in `DECISIONS.md`; raw measurements are in `experiments/RESULTS.md`.
+"Tested" below means it was run in Phase 2 on the owner's computer (Debian 13, GNOME 48.7, Ryzen 7 7735HS) or, for KDE, with KWin 6.3 in a container. Everything else is a plan.
 
 ## 1. A dictation from start to finish
 
@@ -20,7 +20,7 @@ Priorities, highest first: never lose words, no human intervention, feels instan
 
 **Cancel** with `Super+Shift+Z` or the Cancel button. Nothing is inserted. The last text, cancelled or not, stays in memory until the next one: open Spee from the app menu to copy it.
 
-**If the focus moves** while dictating, the words move to the caption and go to the app that has the focus at the end. **If you type** while dictating, the words so far become permanent first, then your key arrives, and dictation continues.
+**If the focus moves** while dictating, the live words move along to the newly focused field. Without a field they show in the caption, and the text goes to the app that has the focus at the end. **If you type** while dictating, the words so far become permanent first, then your key arrives, and dictation continues.
 
 ## 2. State machine
 
@@ -68,7 +68,7 @@ From any dictating state:
 
 ## 3. Design
 
-Every state is drawn, light and dark, in `mockups/states.html`. That page also holds the exact interface text, and it is part of this spec. (`mockups/look.html` is the earlier exploration and is out of date.)
+Every state is drawn, light and dark, in `mockups/states.html`. That page also holds the exact interface text, and it is part of this spec.
 
 - **Layout.** One strip, bottom centre, 460 px wide, 28 px above the edge. As a caption it is 640 px wide with up to three lines; older lines scroll out. It never takes keyboard focus.
 - **Type.** The system's interface font: 22 px for caption words, 14 to 15 px for the rest.
@@ -229,10 +229,11 @@ Each ends in something you can run. Untested risks come as early as possible.
 6. On GNOME before 48, Spee adds one GNOME custom shortcut and removes it on uninstall.
 7. The KDE setting is cleared whenever Spee exits, not only on uninstall.
 8. The signing key stays on your computer.
-9. The project is built in this folder, `/home/rev/vscode/tivo`, without renaming it.
+9. The project folder keeps its old working name on the owner's computer.
 10. Building uses the Rust container image already downloaded, so nothing is installed on your system. Running Spee on your desktop does add an app entry and autostart; I'll ask before doing that.
 
 ## 13. Changes since approval
 
 - **2026-12-30, insertion on GNOME.** GNOME reports the same input focus for an empty desktop and for a text field, so an insertion could silently go nowhere. Spee now counts a field as real only if the app reports a text cursor. Seen in Text Editor, Chrome, Firefox and Terminator; absent on the empty desktop, in the file manager and on a web page without a field.
 - **2026-12-30, audio threads.** Voice detection runs on its own small thread next to the engine, so the countdown and level stay right when recognition falls behind.
+- **2026-12-30, focus changes.** Terminals lose and regain the focus when a shortcut is pressed, which looks exactly like switching apps, and Spee then stopped showing live words. They now follow the focused field instead of moving to the caption.
