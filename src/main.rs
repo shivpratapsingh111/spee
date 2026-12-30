@@ -5,7 +5,11 @@ mod clipboard;
 mod core;
 mod draw;
 mod engine;
+mod field;
 mod ibus;
+mod kwin;
+mod oldkeys;
+mod remote;
 mod shortcut;
 mod ui;
 
@@ -32,6 +36,10 @@ pub enum Msg {
     Ui(x11rb::protocol::Event),
     /// Opened from the app menu, with the desktop's startup id.
     Open(String),
+    /// KDE's input method connection, from the helper.
+    InputMethod(std::os::fd::OwnedFd),
+    /// Asked to stop, by the session or a signal.
+    Stop,
 }
 
 /// Diagnostics, only with SPEE_DEBUG set. Never contains dictated words.
@@ -51,6 +59,21 @@ impl Remote {
     fn open(&self, startup: String) {
         let _ = self.0.lock().unwrap().send(Msg::Open(startup));
     }
+    fn input_method(&self, connection: zbus::zvariant::OwnedFd) {
+        let _ = self.0.lock().unwrap().send(Msg::InputMethod(connection.into()));
+    }
+    /// A press reported by an old GNOME's custom shortcut, which says nothing about holding.
+    fn toggle(&self) {
+        let tx = self.0.lock().unwrap();
+        let _ = tx.send(Msg::Key(In::KeyDown));
+        let _ = tx.send(Msg::Key(In::KeyUp));
+    }
+    fn cancel(&self) {
+        let _ = self.0.lock().unwrap().send(Msg::Key(In::Cancel));
+    }
+    fn quit(&self) {
+        let _ = self.0.lock().unwrap().send(Msg::Stop);
+    }
 }
 
 fn models() -> PathBuf {
@@ -60,10 +83,15 @@ fn models() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("models"))).unwrap_or("models".into())
 }
 
-/// Remembers that Spee was started before. The only file Spee writes; it is empty.
+/// Where Spee keeps its two small files: that it was started before, and the desktop's paste permission.
+pub fn state_dir() -> Option<PathBuf> {
+    let d = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")));
+    Some(d?.join("spee"))
+}
+
+/// Whether this is the very first start. Remembers it with an empty file.
 fn first_start() -> bool {
-    let dir = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")));
-    let Some(f) = dir.map(|d| d.join("spee/started")) else { return false };
+    let Some(f) = state_dir().map(|d| d.join("started")) else { return false };
     let first = !f.exists();
     let _ = std::fs::create_dir_all(f.parent().expect("has a folder")).and_then(|_| std::fs::write(f, ""));
     first
@@ -75,13 +103,44 @@ fn setting(c: &Connection, ns: &str, key: &str) -> Option<OwnedValue> {
     p.call("ReadOne", &(ns, key)).ok()
 }
 
-unsafe extern "C" {
-    fn malloc_trim(pad: usize) -> i32;
+/// Turns the signals that stop a program into a message, so settings can be put back first. Call before any thread starts.
+fn on_stop(tx: Sender<Msg>) {
+    // SAFETY: standard use of a signal set; `sigwait` only writes to `got`.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        std::thread::spawn(move || {
+            let mut got = 0;
+            libc::sigwait(&set, &mut got);
+            let _ = tx.send(Msg::Stop);
+            // If the main thread hangs, still end.
+            std::thread::sleep(Duration::from_secs(3));
+            std::process::exit(1);
+        });
+    }
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--input-method") {
+        return kwin::helper();
+    }
+    // Sent to the running Spee, without starting one.
+    for (arg, method) in [("--toggle", "Toggle"), ("--cancel", "Cancel"), ("--quit", "Quit")] {
+        if std::env::args().any(|a| a == arg) {
+            let r = Connection::session().and_then(|c| Proxy::new(&c, NAME, PATH, NAME)?.call_method(method, &()).map(drop));
+            if r.is_err() {
+                eprintln!("Spee is not running.");
+            }
+            return;
+        }
+    }
     let background = std::env::args().any(|a| a == "--background");
     let (tx, rx) = channel();
+    on_stop(tx.clone());
     let session = match Connection::session() {
         Ok(c) => c,
         Err(e) => return eprintln!("Spee needs a desktop session: {e}"),
@@ -122,16 +181,23 @@ fn main() {
             u.look.family = f.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ').to_string();
         }
     }
-    let clipboard = clipboard::Clipboard::new().map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
-    let mut ime = ibus::Ibus::new(tx.clone());
+    let clipboard = clipboard::Clipboard::new(remote::Remote::new(session.clone())).map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
+    let mut ime = field::Field::new(tx.clone());
     let (ask, asked) = channel::<()>();
     {
         let tx = tx.clone();
         std::thread::spawn(move || {
             for n in 1.. {
                 if let Err(e) = shortcut::run(&session, &tx, n) {
-                    debug(|| format!("shortcut: {e}"));
-                    let _ = tx.send(Msg::Shortcuts(None));
+                    debug(|| format!("shortcut portal: {e}"));
+                    let old = if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+                        oldkeys::grab(&tx).map_err(|e| debug(|| format!("shortcut grab: {e}"))).is_ok()
+                    } else {
+                        oldkeys::gnome(&tx)
+                    };
+                    if !old {
+                        let _ = tx.send(Msg::Shortcuts(None));
+                    }
                 }
                 if asked.recv().is_err() {
                     return;
@@ -149,6 +215,9 @@ fn main() {
     let (mut live, mut sure) = (String::new(), 0);
     // Text waiting for the shortcut to be released, so its keys do not mix with the paste.
     let mut paste: Option<(String, f64)> = None;
+    // Whether the desktop let us be the input method this time.
+    let mut attached = false;
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     loop {
         // Idle means asleep: no timer runs between dictations.
         let m = if core.idle() && core.view(now()) == View::Hidden {
@@ -209,6 +278,14 @@ fn main() {
                 open = Some(startup);
                 None
             }
+            Ok(Msg::InputMethod(fd)) => {
+                ime.connect(fd);
+                None
+            }
+            Ok(Msg::Stop) => {
+                ime.quit();
+                return;
+            }
             Ok(Msg::Ui(e)) => match ui.as_mut().and_then(|u| u.event(&e)) {
                 Some(Action::Cancel) => Some(In::Cancel),
                 Some(Action::Copy) => {
@@ -224,7 +301,7 @@ fn main() {
                     None
                 }
                 Some(Action::Quit) => {
-                    ime.detach();
+                    ime.quit();
                     return;
                 }
                 None => None,
@@ -250,8 +327,8 @@ fn main() {
                     live.clear();
                     paste = None;
                     let _ = atx.send(audio::Cmd::Open(id));
-                    let ok = ime.attach();
-                    debug(|| format!("input method {ok} after {:.0} ms", (now() - pressed) * 1e3));
+                    attached = ime.attach();
+                    debug(|| format!("input method {attached} after {:.0} ms", (now() - pressed) * 1e3));
                 }
                 Out::RetryMic => drop(atx.send(audio::Cmd::Retry)),
                 Out::Finish => {
@@ -283,7 +360,7 @@ fn main() {
                         paste = Some((t.clone(), now() + 1.0));
                     }
                     // SAFETY: returns unused memory to the system; no arguments that could be wrong.
-                    unsafe { malloc_trim(0) };
+                    unsafe { libc::malloc_trim(0) };
                 }
             }
             i += 1;
@@ -291,7 +368,7 @@ fn main() {
         if let (Some(c), true) = (&clipboard, paste.as_ref().is_some_and(|(_, by)| !core.key_down() || now() > *by)) {
             let (t, _) = paste.take().expect("just checked");
             let tx = tx.clone();
-            c.paste(&t, move |ok| drop(tx.send(Msg::Pasted(ok))));
+            c.paste(&t, wayland && !attached, move |ok| drop(tx.send(Msg::Pasted(ok))));
         }
         if let Some(u) = &mut ui {
             let words = (!live.is_empty() && !ime.shows_words()).then_some((live.as_str(), sure));
