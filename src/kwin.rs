@@ -243,13 +243,20 @@ impl Kwin {
         true
     }
 
-    /// Puts the KDE setting back.
+    /// Puts the KDE setting back when Spee ends.
     pub fn quit(&self) {
         // Never given back: nothing may change the setting after this.
         std::mem::forget(CHANGING.lock());
-        if self.ours && setting("kreadconfig6", &[]).is_some_and(|s| s.ends_with(ENTRY)) {
-            setting("kwriteconfig6", &["--notify", "--delete", ""]);
+        if self.ours {
+            clear_setting();
         }
+    }
+}
+
+/// Empties the KDE setting if it names Spee.
+pub fn clear_setting() {
+    if setting("kreadconfig6", &[]).is_some_and(|s| s.ends_with(ENTRY)) {
+        setting("kwriteconfig6", &["--notify", "--delete", ""]);
     }
 }
 

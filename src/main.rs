@@ -7,12 +7,14 @@ mod draw;
 mod engine;
 mod field;
 mod ibus;
+mod install;
 mod kwin;
 mod oldkeys;
 mod power;
 mod remote;
 mod shortcut;
 mod ui;
+mod update;
 
 use core::{Core, In, Out, View};
 use std::path::PathBuf;
@@ -41,6 +43,8 @@ pub enum Msg {
     Look(Setting),
     /// KDE's input method connection, from the helper.
     InputMethod(std::os::fd::OwnedFd),
+    /// A new version is in place. Repeated every hour.
+    Updated,
     /// Asked to stop, by the session or a signal.
     Stop,
 }
@@ -84,6 +88,11 @@ impl Remote {
     fn quit(&self) {
         let _ = self.0.lock().unwrap().send(Msg::Stop);
     }
+}
+
+/// Calls the running Spee, without starting one.
+pub fn ask_running(method: &str) -> bool {
+    Connection::session().and_then(|c| Proxy::new(&c, NAME, PATH, NAME)?.call_method(method, &()).map(drop)).is_ok()
 }
 
 fn models() -> PathBuf {
@@ -177,12 +186,20 @@ fn main() {
     // Sent to the running Spee, without starting one.
     for (arg, method) in [("--toggle", "Toggle"), ("--cancel", "Cancel"), ("--quit", "Quit")] {
         if std::env::args().any(|a| a == arg) {
-            let r = Connection::session().and_then(|c| Proxy::new(&c, NAME, PATH, NAME)?.call_method(method, &()).map(drop));
-            if r.is_err() {
+            if !ask_running(method) {
                 eprintln!("Spee is not running.");
             }
             return;
         }
+    }
+    if std::env::args().any(|a| a == "--version") {
+        return println!("spee {}", update::VERSION);
+    }
+    if std::env::args().any(|a| a == "--uninstall") {
+        return install::uninstall();
+    }
+    if !install::is_child() {
+        std::process::exit(install::keep_running());
     }
     let background = std::env::args().any(|a| a == "--background");
     let (tx, rx) = channel();
@@ -226,6 +243,8 @@ fn main() {
     follow_look(&session, &tx);
     let clipboard = clipboard::Clipboard::new(remote::Remote::new(session.clone())).map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
     let mut ime = field::Field::new(tx.clone());
+    update::watch(tx.clone());
+    let mut last_used = Instant::now();
     let busy = power::watch(&session, &tx);
     let mut away = false;
     let (ask, asked) = channel::<()>();
@@ -336,6 +355,14 @@ fn main() {
                 ime.connect(fd);
                 None
             }
+            Ok(Msg::Updated) => {
+                // Starting again forgets the last text, so not while it could still be wanted.
+                if core.idle() && (core.last().is_empty() || last_used.elapsed() > update::HOUR) {
+                    ime.quit();
+                    std::process::exit(install::AGAIN);
+                }
+                None
+            }
             Ok(Msg::Stop) => {
                 ime.quit();
                 oldkeys::remove_gnome();
@@ -380,6 +407,7 @@ fn main() {
             match &todo[i] {
                 Out::Start => {
                     id += 1;
+                    last_used = Instant::now();
                     live.clear();
                     paste = None;
                     let _ = atx.send(audio::Cmd::Open(id));
@@ -431,7 +459,11 @@ fn main() {
         }
         if let Some(u) = &mut ui {
             let words = (!live.is_empty() && !ime.shows_words()).then_some((live.as_str(), sure));
+            let was = u.shown();
             u.show(core.view(now()), words);
+            if u.shown() && !was && core.busy() {
+                debug(|| format!("strip {:.0} ms after the press", (now() - pressed) * 1e3));
+            }
         }
     }
 }

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Spee
+GenericName=Dictation
+Comment=Speak instead of typing, in any app
+Exec=@SPEE@
+Icon=audio-input-microphone
+Categories=Utility;Accessibility;
+Keywords=dictation;speech;voice;microphone;
+StartupNotify=true

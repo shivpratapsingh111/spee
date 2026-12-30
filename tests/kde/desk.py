@@ -52,6 +52,11 @@ def end(p):
     except (ProcessLookupError, subprocess.TimeoutExpired): pass
 
 
+def worker(p):
+    """Spee's first process only looks after the second one, which does the work."""
+    return int(subprocess.run(['pgrep', '-P', str(p.pid)], capture_output=True, text=True).stdout.split()[0])
+
+
 def say(): return subprocess.Popen(['paplay', '-d', 'voice', '/f/jfk.wav'])
 
 

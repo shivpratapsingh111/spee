@@ -181,6 +181,10 @@ impl Ui {
         }
     }
 
+    pub fn shown(&self) -> bool {
+        self.mapped
+    }
+
     // The strip
 
     /// Shows the strip for this state. `words` are given when the app cannot show them itself, with the number of
@@ -231,11 +235,17 @@ impl Ui {
             self.x.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, self.strip, 0, 0, &[glass])?;
             self.x.change_property32(PropMode::REPLACE, self.strip, self.blur, AtomEnum::CARDINAL, &round_region(glass, Look::radius(glass.height as f32 / self.look.scale) * self.look.scale))?;
         }
-        if !self.mapped {
+        let first = !self.mapped;
+        if first {
             self.x.map_window(self.strip)?;
         }
         (self.size, self.mapped, self.drawn) = ((w, h), true, Some((view, bars, words.0.to_string(), words.1)));
-        self.blit(self.strip, self.gc, 32, pix)
+        self.blit(self.strip, self.gc, 32, pix)?;
+        if first {
+            // Waits for the X server, so the time in the log is the real one.
+            self.x.get_input_focus()?.reply()?;
+        }
+        Ok(())
     }
 
     fn blit(&self, win: Window, gc: Gcontext, depth: u8, pix: Pixmap) -> R<()> {

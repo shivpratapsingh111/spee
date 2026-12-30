@@ -1,7 +1,68 @@
 # Spee
 
-On-device dictation for Linux. Press `Super+Z`, speak, and the text is in the app you were already using.
+Press `Super+Z`, speak, and the text is in the app you were already using. The words appear while you speak.
 
-**In development, not ready to install yet.** It works on GNOME from a source checkout: `tools/fetch-models.sh`, `tools/cargo.sh build --release`, `tools/try.sh`. The plan is in [SPEC.md](SPEC.md).
+English dictation for Linux that runs on your own computer. Your voice is never stored and never sent anywhere.
 
-English only. Speech never leaves your computer. Powered by [TinyASR](https://github.com/dkaraush/tinyasr).
+> **Not released yet.** The install commands below work from the first release on. Until then, [build it yourself](#build-it-yourself).
+
+## Install
+
+For you alone, no password needed. Updates itself:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shivpratapsingh111/spee/main/install.sh | sh
+```
+
+Or, on Debian and Ubuntu, download the `.deb` from [Releases](https://github.com/shivpratapsingh111/spee/releases) and run `sudo apt install ./spee_*.deb`. Then open Spee once from the app menu. This version doesn't update itself.
+
+GNOME asks once whether Spee may use its shortcuts. Press **Add**.
+
+## Use
+
+| | |
+|---|---|
+| **Start** | Tap `Super+Z`, or hold it while you speak |
+| **Finish** | Tap again, release, or just stop talking: a line shows the seconds left |
+| **Cancel** | `Super+Shift+Z`, or click Cancel |
+| **Get your last text back** | Open Spee from the app menu |
+| **Other keys** | GNOME: Settings › Apps › Spee. KDE: System Settings › Shortcuts |
+
+If there is no text field, the text goes to your clipboard and Spee says so.
+
+## Where it works
+
+For 64-bit Intel, AMD and ARM computers, and Linux versions from 2022 on. 2 GB of memory is enough.
+
+| Desktop | Words appear in the app | Good to know |
+|---|---|---|
+| **GNOME 48 and later** | Yes | Older X11 apps without input method support get the text pasted at the end |
+| **GNOME before 48** | Yes | Tap only, no holding |
+| **KDE Plasma 6** | Yes | Uses the "Virtual Keyboard" setting while running. If another program has it, Spee asks once for permission to paste instead |
+| **Other X11 desktops** | With IBus running | Otherwise in the strip, then pasted |
+| **Sway, Hyprland and similar** | Not supported | |
+
+- English only, for now.
+- **No screen reader support** in this version.
+- Password fields are left alone when the app says they are one.
+- On KDE, letters you type during a dictation can get lost in some apps, such as Kate. The dictated words are safe.
+- Without a recent processor (before about 2013) text arrives one to two seconds after you finish.
+- Tested in virtual desktops, on one real GNOME computer and on ARM servers. Not yet tried: Bluetooth headsets, real ARM desktops, real old computers.
+
+## Uninstall
+
+`spee --uninstall`, or `sudo apt remove spee` for the `.deb`.
+
+To stop automatic updates: `touch ~/.local/share/spee/no-updates`. Spee asks GitHub for the newest version once a day and sends nothing about you.
+
+## Build it yourself
+
+Needs Docker, and installs nothing else on your computer:
+
+```sh
+tools/fetch-models.sh && tools/cargo.sh build --release && tools/try.sh
+```
+
+`tests/all.sh` runs the desktop tests in hidden sessions. How and why everything works is in [SPEC.md](SPEC.md).
+
+Apache License 2.0. Speech recognition by [TinyASR](https://github.com/dkaraush/tinyasr). All credits are in [packaging/CREDITS](packaging/CREDITS).

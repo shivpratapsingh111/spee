@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Spee
+Comment=Speak instead of typing, in any app
+Exec=@SPEE@ --background
+Icon=audio-input-microphone

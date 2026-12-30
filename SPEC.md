@@ -118,7 +118,7 @@ microphone → audio thread → fixed buffer → engine thread → words → mai
 | **3. Unstable text** | Input method provisional text, which can be rewritten freely; caption otherwise |
 | **4. Knowing when I'm finished** | End-of-sentence score plus silence, with a visible countdown |
 | **5. Language** | English only in version 1 |
-| **6. Focus** | GNOME and X11: an unmanaged X11 window. KDE: a layer-shell surface. Both tested on Wayland to keep focus, even when Cancel is clicked |
+| **6. Focus** | An unmanaged X11 window everywhere. Tested on Wayland to keep focus, even when Cancel is clicked |
 | **7. First run** | See below |
 | **8. Real audio** | The Starting, muted and disconnected paths in section 2 |
 
@@ -157,19 +157,19 @@ microphone → audio thread → fixed buffer → engine thread → words → mai
 
 ## 7. Budgets
 
-| What | Target | Measured so far |
+| What | Target | Measured on 2026-12-30, version 0.1.0 |
 |---|---|---|
-| Download | 45 MB | Models 36 MB compressed; the app isn't built |
-| Idle memory, model unloaded | 20 MB | Not measured |
-| Idle memory, model loaded | 75 MB | 53 MB, engine only |
-| Memory while dictating | 170 MB | 96 to 128 MB, engine only |
+| Download | 45 MB | 39 MB |
+| Idle memory, model unloaded | 20 MB | 14 MB |
+| Idle memory, model loaded | 75 MB | 69 MB |
+| Memory while dictating | 170 MB | 88 MB in an 11 s dictation |
 | Speech lost at the start | 100 ms | About 80 ms, wired headset, other audio tool |
-| Strip visible after the press | 100 ms | Not measured |
+| Strip visible after the press | 100 ms | 3 ms after Spee gets the key, plus one screen refresh |
 | Finish to final text, this computer | 200 ms typical, 350 ms slow case | 159 and 239 ms, engine only |
 | Same, forced to no-AVX code | 1.5 s typical, 2.5 s slow case | 1.1 and 1.9 s, fast mode, 2 threads |
 | Model load | 300 ms | 155 to 180 ms |
 | Word errors, public test speech | 10% | 8.1%, or about 0.7 points more in fast mode |
-| Idle processor use | 0.1% | Not measured |
+| Idle processor use | 0.1% | 0 to 0.1% (0 to 2 ticks in 20 s) |
 
 A real computer without AVX will be slower than this simulation. There, live words may lag well behind speech.
 
@@ -247,3 +247,7 @@ Each ends in something you can run. Untested risks come as early as possible.
 - **2026-12-30, one more file.** Where KDE's input method setting is taken by another program, `~/.local/state/spee/paste-permission` keeps the desktop's token, so the question comes only once.
 - **2026-12-30, two cores.** On a computer with two cores the engine uses both, not one.
 - **2026-12-30, liquid glass.** The owner asked for it. GNOME does not let programs like this blur what is behind them, so there the glass is only slightly see-through. The flat look is kept at git tag `m4`.
+- **2026-12-30, two processes.** A small first process starts Spee, starts it again after a crash, and goes back to the previous version when an update does not start. The last text does not survive an update, so an update waits until the last dictation is an hour old.
+- **2026-12-30, damaged models.** Spee always shows the message; installing again fixes it. The automatic repair was dropped, because the updater only accepts newer versions.
+- **2026-12-30, KDE strip.** The strip is an unmanaged X11 window on KDE too. It works there, so the layer-shell version was not needed.
+- **2026-12-30, typing on KDE.** Dictated words survive typing at the same time. In Kate the typed letters are lost.
