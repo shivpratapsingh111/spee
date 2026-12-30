@@ -188,7 +188,7 @@ impl Worker {
         let terminal = ["term", "rxvt", "konsole", "kitty", "alacritty", "ghostty"].iter().any(|t| class.contains(t));
         let old = self.save();
         // In a terminal a line break would run the command.
-        let text = if terminal { text.split_whitespace().collect::<Vec<_>>().join(" ") + " " } else { text.to_string() };
+        let text = if terminal { crate::core::close(text.split_whitespace().collect::<Vec<_>>().join(" ")) } else { text.to_string() };
         self.own(text_items(&self.a, &text, true), terminal)?;
         let mask = !self.x.setup().resource_id_mask;
         let mut got = None;
@@ -234,7 +234,7 @@ impl Worker {
         const INSERT: i32 = 110;
         let old = self.save();
         // It is unknown whether this is a terminal, where a line break would run the command.
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ") + " ";
+        let text = crate::core::close(text.split_whitespace().collect::<Vec<_>>().join(" "));
         self.own(text_items(&self.a, &text, true), true)?;
         let keys = r.open_within(Duration::from_secs(3))?;
         // Clipboard managers read it right away. Let them pass, then count.

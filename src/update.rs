@@ -3,7 +3,7 @@
 
 use crate::{install, Msg};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -57,15 +57,18 @@ fn numbers(v: &str) -> Option<[u32; 3]> {
     n.next().is_none().then_some(r)
 }
 
-/// Downloads with the system's own tools, so Spee itself contains no network code.
-fn fetch(name: &str, to: &Path, most: u64) -> R<()> {
-    let url = format!("{FROM}/{name}");
+/// Starts a download with the system's own tools, so Spee itself contains no network code.
+pub fn downloader(url: &str, to: &Path, most: u64) -> std::io::Result<Child> {
     let mut curl = Command::new("curl");
-    curl.args(["-fsSL", "--max-time", "900", "--max-filesize", &most.to_string(), "-A", "spee", "-o"]).arg(to).arg(&url);
+    curl.args(["-fsSL", "--connect-timeout", "20", "--speed-time", "60", "--speed-limit", "100", "--max-time", "900", "--max-filesize", &most.to_string(), "-A", "spee", "-o"]).arg(to).arg(url);
     let mut wget = Command::new("wget");
-    wget.args(["-q", "--timeout=60", "-U", "spee", "-O"]).arg(to).arg(&url);
-    let ok = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    let done = ok(&mut curl).or_else(|_| ok(&mut wget))?.success();
+    wget.args(["-q", "--timeout=60", "-U", "spee", "-O"]).arg(to).arg(url);
+    let start = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    start(&mut curl).or_else(|_| start(&mut wget))
+}
+
+fn fetch(name: &str, to: &Path, most: u64) -> R<()> {
+    let done = downloader(&format!("{FROM}/{name}"), to, most)?.wait()?.success();
     if !done || std::fs::metadata(to)?.len() > most {
         return Err(format!("could not download {name}").into());
     }

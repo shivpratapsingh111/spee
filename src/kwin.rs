@@ -236,7 +236,7 @@ impl Kwin {
         let f = self.f.lock().unwrap();
         let Some(c) = &f.context else { return false };
         // In a terminal a line break would run the command.
-        let s = if f.purpose == TERMINAL { s.split_whitespace().collect::<Vec<_>>().join(" ") + " " } else { s.to_string() };
+        let s = if f.purpose == TERMINAL { crate::core::close(s.split_whitespace().collect::<Vec<_>>().join(" ")) } else { s.to_string() };
         c.commit_string(f.serial, s);
         drop(f);
         self.flush();

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 pub const AGAIN: i32 = 75;
 const CHILD: &str = "SPEE_CHILD";
 
-fn data_home() -> Option<PathBuf> {
+pub fn data_home() -> Option<PathBuf> {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
 }
 
@@ -20,6 +20,51 @@ fn data_home() -> Option<PathBuf> {
 pub fn root() -> Option<PathBuf> {
     let root = data_home()?.join("spee").canonicalize().ok()?;
     std::env::current_exe().ok()?.starts_with(root.join("versions")).then_some(root)
+}
+
+const AUTOSTART: &str = "autostart/org.spee.Spee.desktop";
+
+/// The user's own autostart entry. It takes the place of the one a package brings.
+fn autostart() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+    Some(config.join(AUTOSTART))
+}
+
+fn starts_for_everyone() -> bool {
+    std::env::var("XDG_CONFIG_DIRS").unwrap_or("/etc/xdg".into()).split(':').any(|d| Path::new(d).join(AUTOSTART).exists())
+}
+
+/// Whether Spee starts when the user logs in.
+pub fn starts_at_login() -> bool {
+    match autostart().and_then(|f| std::fs::read_to_string(f).ok()) {
+        Some(s) => !s.lines().any(|l| matches!(l.trim(), "Hidden=true" | "X-GNOME-Autostart-enabled=false")),
+        None => starts_for_everyone(),
+    }
+}
+
+pub fn start_at_login(on: bool) {
+    let Some(f) = autostart() else { return };
+    if on && starts_for_everyone() {
+        let _ = std::fs::remove_file(f);
+        return;
+    }
+    let exe = root().map(|r| r.join("current/spee")).or(std::env::current_exe().ok()).unwrap_or("spee".into());
+    let mut entry = include_str!("../packaging/autostart.desktop").replace("@SPEE@", &exe.to_string_lossy());
+    if !on {
+        entry += "Hidden=true\n";
+    }
+    let r = std::fs::create_dir_all(f.parent().expect("has a folder")).and_then(|_| std::fs::write(f, entry));
+    crate::debug(|| format!("start at login {on}: {r:?}"));
+}
+
+/// Whether Spee updates itself. None where a package manager does it.
+pub fn updates() -> Option<bool> {
+    root().map(|r| !r.join("no-updates").exists())
+}
+
+pub fn set_updates(on: bool) {
+    let Some(f) = root().map(|r| r.join("no-updates")) else { return };
+    let _ = if on { std::fs::remove_file(f) } else { std::fs::write(f, "") };
 }
 
 /// Points `name` to a version, in one step.
@@ -122,17 +167,17 @@ pub fn uninstall() {
     crate::oldkeys::remove_gnome();
     crate::kwin::clear_setting();
     crate::sublime::remove();
+    crate::languages::remove_all();
+    let _ = autostart().map(std::fs::remove_file);
     if let Some(d) = crate::state_dir() {
         let _ = std::fs::remove_dir_all(d);
     }
     if root().is_none() {
         return println!("Spee's settings are removed. Remove the program itself with your package manager: sudo apt remove spee");
     }
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or(home.join(".config"));
     for f in [
         data.join("applications/org.spee.Spee.desktop"),
         data.join("applications/org.spee.InputMethod.desktop"),
-        config.join("autostart/org.spee.Spee.desktop"),
         home.join(".local/bin/spee"),
     ] {
         let _ = std::fs::remove_file(f);

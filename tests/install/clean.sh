@@ -9,6 +9,9 @@ ok "script: runs" "runuser -u me -- /home/me/.local/bin/spee --version | grep -q
 ok "script: menu, autostart, KDE entry" "ls /home/me/.config/autostart/org.spee.Spee.desktop /home/me/.local/share/applications/org.spee.{Spee,InputMethod}.desktop > /dev/null"
 runuser -u me -- env HOME=/home/me sh -c "SPEE_FROM=file:///s/dist sh /s/install.sh" > /tmp/log 2>&1
 ok "script: installing twice is fine" "grep -q installed /tmp/log"
+runuser -u me -- sh -c "echo Hidden=true >> /home/me/.config/autostart/org.spee.Spee.desktop; mkdir -p /home/me/.local/share/spee/languages; echo x > /home/me/.local/share/spee/languages/ar.tzf"
+runuser -u me -- env HOME=/home/me sh -c "SPEE_FROM=file:///s/dist sh /s/install.sh" > /tmp/log 2>&1
+ok "script: installing again keeps languages and autostart as they were" "grep -q Hidden /home/me/.config/autostart/org.spee.Spee.desktop && [ -e /home/me/.local/share/spee/languages/ar.tzf ]"
 runuser -u me -- env HOME=/home/me /home/me/.local/bin/spee --uninstall
 find / -xdev \( -path /proc -o -path /tmp -o -path /var \) -prune -o -type f -print 2>/dev/null | sort > /tmp/after
 ok "script: nothing left behind" "diff /tmp/before /tmp/after"

@@ -9,6 +9,7 @@ mod field;
 mod ibus;
 mod install;
 mod kwin;
+mod languages;
 mod oldkeys;
 mod power;
 mod remote;
@@ -16,12 +17,13 @@ mod shortcut;
 mod sublime;
 mod ui;
 mod update;
+mod window;
 
 use core::{Core, In, Out, View};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
-use ui::{Action, Page};
+use window::{Action, Top};
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -44,6 +46,8 @@ pub enum Msg {
     ScreenGone,
     /// The shortcut portal was replaced.
     PortalGone,
+    /// How the download of a language is going.
+    Download(&'static languages::Language, languages::Step),
     Ui(x11rb::protocol::Event),
     /// Opened from the app menu, with the desktop's startup id.
     Open(String),
@@ -243,9 +247,12 @@ fn main() {
     let (etx, erx) = channel();
     let (atx, arx) = channel();
     let dir = models();
+    languages::tidy();
+    let choice: engine::Choice = std::sync::Arc::new(std::sync::Mutex::new(languages::chosen()));
+    let reload = etx.clone();
     {
-        let (dir, tx) = (dir.clone(), tx.clone());
-        std::thread::spawn(move || engine::run(&dir, "en", erx, tx));
+        let (dir, choice, tx) = (dir.clone(), choice.clone(), tx.clone());
+        std::thread::spawn(move || engine::run(&dir, choice, erx, tx));
     }
     let vad = std::fs::read(dir.join("silero_vad.onnx")).ok().and_then(|b| tinyasr::Vad::from_onnx(&b).ok());
     {
@@ -334,6 +341,14 @@ fn main() {
     let mut paste: Option<(String, f64)> = None;
     // Whether the desktop let us be the input method this time.
     let mut attached = false;
+    // The language picked last, and what stops each download.
+    let mut wanted = *choice.lock().unwrap();
+    let mut downloads: Vec<(&languages::Language, std::sync::Arc<std::sync::atomic::AtomicBool>)> = vec![];
+    let choose = |l: &'static languages::Language| {
+        l.choose();
+        *choice.lock().unwrap() = l;
+        let _ = reload.send(engine::Cmd::Load);
+    };
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     loop {
         // Idle means asleep: no timer runs between dictations.
@@ -422,7 +437,7 @@ fn main() {
             }
             Ok(Msg::Updated) => {
                 // Starting again forgets the last text, so not while it could still be wanted.
-                if core.idle() && (core.last().is_empty() || last_used.elapsed() > update::HOUR) {
+                if core.idle() && downloads.is_empty() && (core.last().is_empty() || last_used.elapsed() > update::HOUR) {
                     ime.quit();
                     std::process::exit(install::AGAIN);
                 }
@@ -432,6 +447,26 @@ fn main() {
                 ime.quit();
                 oldkeys::remove_gnome();
                 return;
+            }
+            Ok(Msg::Download(l, step)) => {
+                let known = downloads.iter().any(|(o, _)| *o == l);
+                if !matches!(step, languages::Step::Got(_)) && known {
+                    downloads.retain(|(o, _)| *o != l);
+                }
+                // Another language of the same model may have been picked meanwhile.
+                if step == languages::Step::Done && wanted.file == l.file {
+                    choose(wanted);
+                }
+                if let (Some(u), true) = (&mut ui, known) {
+                    match step {
+                        languages::Step::Got(s) => u.languages.coming.iter_mut().filter(|c| c.0 == l).for_each(|c| c.1 = s),
+                        _ => u.languages.coming.retain(|c| c.0 != l),
+                    }
+                    u.languages.failed = (step == languages::Step::Failed).then_some(l).or(u.languages.failed.filter(|f| *f != l));
+                    u.languages.chosen = *choice.lock().unwrap();
+                    u.paint_window();
+                }
+                None
             }
             Ok(Msg::Ui(e)) => match ui.as_mut().and_then(|u| u.event(&e)) {
                 Some(Action::Cancel) => Some(In::Cancel),
@@ -450,6 +485,48 @@ fn main() {
                     ui.iter_mut().for_each(|u| u.sublime(ok));
                     None
                 }
+                Some(Action::Login) => {
+                    install::start_at_login(!install::starts_at_login());
+                    ui.iter_mut().for_each(|u| u.paint_window());
+                    None
+                }
+                Some(Action::Updates) => {
+                    install::set_updates(install::updates() == Some(false));
+                    ui.iter_mut().for_each(|u| u.paint_window());
+                    None
+                }
+                Some(Action::Pick(l)) => {
+                    let coming = |o: &languages::Language| downloads.iter().any(|(d, _)| d.file == o.file);
+                    wanted = l;
+                    if l.installed() {
+                        choose(l);
+                    } else if !coming(l) {
+                        downloads.push((l, languages::download(l, tx.clone())));
+                        ui.iter_mut().for_each(|u| u.languages.coming.push((l, 0.0)));
+                    }
+                    if let Some(u) = &mut ui {
+                        u.languages.chosen = *choice.lock().unwrap();
+                        u.languages.failed = None;
+                        u.paint_window();
+                    }
+                    None
+                }
+                Some(Action::StopDownload(l)) => {
+                    downloads.iter().filter(|(o, _)| o.file == l.file).for_each(|(_, stop)| stop.store(true, std::sync::atomic::Ordering::Relaxed));
+                    downloads.retain(|(o, _)| o.file != l.file);
+                    if let Some(u) = &mut ui {
+                        u.languages.coming.retain(|c| c.0.file != l.file);
+                        u.paint_window();
+                    }
+                    None
+                }
+                Some(Action::Remove(l)) => {
+                    if l.file != choice.lock().unwrap().file {
+                        l.remove();
+                    }
+                    ui.iter_mut().for_each(|u| u.paint_window());
+                    None
+                }
                 Some(Action::SetShortcut) => {
                     if !asking {
                         asking = true;
@@ -462,18 +539,18 @@ fn main() {
                     oldkeys::remove_gnome();
                     return;
                 }
-                None => None,
+                Some(Action::Languages | Action::Back | Action::Close | Action::Drag) | None => None,
             },
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if let (Some(startup), Some(u)) = (open, &mut ui) {
-            let page = match core.last() {
-                _ if !has_shortcut => Page::NoShortcut,
-                "" => Page::NoText,
-                t => Page::LastText(t.to_string()),
+            let top = match core.last() {
+                _ if !has_shortcut => Top::NoShortcut,
+                "" => Top::NoText,
+                t => Top::LastText(t.to_string()),
             };
-            u.open_window(page, &startup);
+            u.open_window(top, &startup);
         }
         let mut todo: Vec<Out> = ev.map_or(vec![], |e| core.handle(at.unwrap_or(now()), e));
         todo.extend(core.handle(now(), In::Tick));

@@ -102,7 +102,9 @@ def part_window(d):
     check('cancelled words can be copied from the window', TEXT in clip(d), clip(d))
     again()
     time.sleep(0.8)
-    d.keys(TAB)
+    for _ in range(2):  # The first shows the focus, the second goes back round to Quit.
+        d.keys(LEFTSHIFT, TAB)
+        time.sleep(0.1)
     d.keys(ENTER)  # Quit
     time.sleep(0.6)
     check('Quit ends Spee', s.poll() is not None)

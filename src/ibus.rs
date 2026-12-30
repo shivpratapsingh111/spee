@@ -1,7 +1,7 @@
 //! Text in the app's own field, as an IBus input method. Spee registers itself while running and is the active input
 //! method only while dictating.
 
-use crate::Msg;
+use crate::{core::close, Msg};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc::Sender, Arc, Mutex};
@@ -150,7 +150,7 @@ impl Engine {
                     f.typed = Some(shown.clone());
                 }
                 emit_preedit(c, "").await;
-                emit(c, "CommitText", &(text(&(shown + " "), false),)).await;
+                emit(c, "CommitText", &(text(&close(shown), false),)).await;
                 let _ = self.tx.send(Msg::Typed);
                 emit(c, "ForwardKeyEvent", &(keyval, keycode, state)).await;
                 return true;
@@ -382,7 +382,7 @@ impl Ibus {
         }
         self.show("");
         // In a terminal a line break would run the command.
-        let s = if terminal { s.split_whitespace().collect::<Vec<_>>().join(" ") + " " } else { s.to_string() };
+        let s = if terminal { close(s.split_whitespace().collect::<Vec<_>>().join(" ")) } else { s.to_string() };
         self.emit("CommitText", &(text(&s, false),))
     }
 }

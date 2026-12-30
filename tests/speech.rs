@@ -95,3 +95,103 @@ fn damaged_models_are_reported() {
     assert!(!matches!(r, Ok(true)), "half a model must not load");
     let _ = std::fs::remove_file(d);
 }
+
+/// Real speech in the other languages, once tests/fetch-languages.py has fetched it. Prints what was heard, because only
+/// a person can judge it, and fails when a language is mostly wrong.
+fn languages(part: usize) {
+    let table = std::fs::read_to_string("languages.tsv").unwrap();
+    let list = std::fs::read_to_string("tests/samples.txt").unwrap();
+    let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
+    let mut bad = vec![];
+    for (name, code) in list.lines().map(|l| l.split_once(' ').unwrap()).skip(part).step_by(8) {
+        let file = table.lines().filter_map(|l| l.split('\t').collect::<Vec<_>>().try_into().ok()).find(|r: &[&str; 4]| r[2] == code).unwrap()[3];
+        let model = if file == "en-ru-uk" { format!("models/{file}.tzf") } else { format!("tests/run/languages/{file}.tzf") };
+        if !std::path::Path::new(&format!("tests/run/samples/{name}-2.txt")).exists() || !std::path::Path::new(&model).exists() {
+            continue;
+        }
+        let mut m = Models::load_file(model, "models/silero_vad.onnx").unwrap();
+        m.set_threads(1);
+        let (mut wrong, mut all, mut out) = (0, 0, String::new());
+        for k in 0..2 {
+            let b = std::fs::read(format!("tests/run/samples/{name}-{k}.wav")).unwrap();
+            let at = b.windows(4).position(|w| w == b"data").unwrap() + 8;
+            let pcm: Vec<f32> = match b[20] {
+                3 => b[at..].chunks_exact(4).map(|s| f32::from_le_bytes([s[0], s[1], s[2], s[3]])).collect(),
+                _ => b[at..].chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).collect(),
+            };
+            let mut s = Session::new(&m, code, Options::default()).unwrap();
+            let mut events: Vec<Event> = pcm.chunks(4000).flat_map(|c| s.push(c)).collect();
+            events.extend(s.finish());
+            let mut words = vec![];
+            for e in events {
+                match e {
+                    Event::Commit(w) => words.extend(w),
+                    Event::Replace(w) => words = w,
+                    _ => {}
+                }
+            }
+            let heard: String = words.iter().map(|w| if w.join { w.text.clone() } else { format!(" {}", w.text) }).collect();
+            // Said by nobody: the model's guess at the silence after the sentence.
+            assert!(!heard.ends_with("はい。") && !heard.ends_with("Hvala."), "{heard}");
+            let said = std::fs::read_to_string(format!("tests/run/samples/{name}-{k}.txt")).unwrap();
+            let (a, b) = (letters(&heard), letters(&said));
+            let mut row: Vec<usize> = (0..=b.len()).collect();
+            for (i, x) in a.iter().enumerate() {
+                let mut last = std::mem::replace(&mut row[0], i + 1);
+                for j in 0..b.len() {
+                    let cost = (last + usize::from(*x != b[j])).min(row[j] + 1).min(row[j + 1] + 1);
+                    last = std::mem::replace(&mut row[j + 1], cost);
+                }
+            }
+            wrong += row[b.len()];
+            all += b.len();
+            out += &format!("{code} heard:{heard}\n{code} said:  {said}\n");
+        }
+        let share = 100 * wrong / all;
+        println!("{out}{code}: {share}% of the letters differ");
+        if share > 35 {
+            bad.push(code);
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+fn languages_1() {
+    languages(0);
+}
+
+#[test]
+fn languages_2() {
+    languages(1);
+}
+
+#[test]
+fn languages_3() {
+    languages(2);
+}
+
+#[test]
+fn languages_4() {
+    languages(3);
+}
+
+#[test]
+fn languages_5() {
+    languages(4);
+}
+
+#[test]
+fn languages_6() {
+    languages(5);
+}
+
+#[test]
+fn languages_7() {
+    languages(6);
+}
+
+#[test]
+fn languages_8() {
+    languages(7);
+}

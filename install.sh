@@ -53,7 +53,9 @@ main() {
   for f in org.spee.Spee org.spee.InputMethod; do
     sed "s|@SPEE@|$root/current/spee|" "$root/current/$f.desktop" > "$data/applications/$f.desktop"
   done
-  sed "s|@SPEE@|$root/current/spee|" "$root/current/autostart.desktop" > "$config/autostart/org.spee.Spee.desktop"
+  # Unless the user switched it off in Spee's window.
+  grep -qs '^Hidden=true' "$config/autostart/org.spee.Spee.desktop" ||
+    sed "s|@SPEE@|$root/current/spee|" "$root/current/autostart.desktop" > "$config/autostart/org.spee.Spee.desktop"
 
   if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
     # Once more, in case the old copy still ended a moment ago.

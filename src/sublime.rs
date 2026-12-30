@@ -1,6 +1,7 @@
 //! Live words inside Sublime Text, which ignores an input method's provisional words. A small add-on, put there only
 //! when the user asks for it, writes them into the text and answers whether it could.
 
+use crate::core::after;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -145,7 +146,7 @@ impl Sublime {
             Answer::Here => true,
             Answer::Elsewhere => false,
             Answer::Kept => {
-                let rest = after(s, before.split_whitespace().count());
+                let rest = after(s, &before);
                 rest.trim().is_empty() || self.ask('F', rest, 1500) == Answer::Here
             }
         };
@@ -162,26 +163,9 @@ impl Sublime {
     }
 }
 
-/// What follows the first `n` words.
-fn after(s: &str, n: usize) -> &str {
-    let mut rest = s;
-    for _ in 0..n {
-        rest = rest.trim_start();
-        rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
-    }
-    rest.trim_start()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rest_of_the_text() {
-        assert_eq!(after("And so  my\n\nfellow Americans ", 3), "fellow Americans ");
-        assert_eq!(after("And so", 0), "And so");
-        assert_eq!(after("And so ", 5), "");
-    }
 
     /// Sublime Text that hangs, or an add-on that went away, must not cost more than a moment.
     #[test]

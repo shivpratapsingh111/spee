@@ -1445,6 +1445,20 @@ fn file_langs(w: &Tensors, n: usize) -> R<Vec<LangInfo>> {
             }
             l.ends = w.text.get(&crate::compat::cat_idx("lang.", k, ".ends")).cloned().unwrap_or_default();
             l.trim = w.text.get(&crate::compat::cat_idx("lang.", k, ".trim")).cloned().unwrap_or_default();
+            // Spee: these files do not name the marks their models write, and sentences ended in two full stops. Thai and
+            // Lao have none: a space, which Spee takes off
+            if one(k, "full_stop").is_none() {
+                let (stop, ends, trim) = match code.split('-').next().unwrap_or(code) {
+                    "ja" | "yue" => ('。', "。？！", "，、；："),
+                    "bn" | "as" | "or" | "pa" => ('।', "।", ""),
+                    "my" => ('။', "။", "၊"),
+                    "am" => ('።', "።፧", "፣፤"),
+                    "hy" => ('։', "։", ""),
+                    "th" | "lo" => (' ', "", ""),
+                    _ => ('.', "", ""),
+                };
+                (l.full_stop, l.ends, l.trim) = (stop, ends.into(), trim.into());
+            }
             Ok(l)
         })
         .collect()

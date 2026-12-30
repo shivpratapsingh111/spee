@@ -8,11 +8,10 @@ pub type Rgb = (u8, u8, u8);
 pub struct Colours {
     pub surface: Rgb,
     pub ink: Rgb,
-    pub line: Rgb,
     pub key: Rgb,
 }
-const LIGHT: Colours = Colours { surface: (255, 255, 255), ink: (0x17, 0x18, 0x1a), line: (0xb9, 0xbd, 0xc2), key: (0xec, 0xee, 0xf0) };
-const DARK: Colours = Colours { surface: (0x17, 0x18, 0x1a), ink: (0xf5, 0xf5, 0xf3), line: (0x50, 0x55, 0x5a), key: (0x2b, 0x2e, 0x32) };
+const LIGHT: Colours = Colours { surface: (255, 255, 255), ink: (0x17, 0x18, 0x1a), key: (0xec, 0xee, 0xf0) };
+const DARK: Colours = Colours { surface: (0x17, 0x18, 0x1a), ink: (0xf5, 0xf5, 0xf3), key: (0x2b, 0x2e, 0x32) };
 
 /// Room around the strip for its shadow.
 pub const SHADOW: f32 = 14.0;
@@ -23,10 +22,14 @@ pub const SHADOW: f32 = 14.0;
 pub enum Glass {
     Clear,
     Text,
+    Window,
 }
 const CLEAR: (f32, f32) = (0.50, 0.55);
 const TEXT: (f32, f32) = (0.90, 0.90);
 const TEXT_BLURRED: (f32, f32) = (0.64, 0.70);
+/// Spee's window has much more to read, and lies on more.
+const WINDOW: (f32, f32) = (0.955, 0.94);
+const WINDOW_BLURRED: (f32, f32) = (0.82, 0.86);
 
 pub enum Piece<'a> {
     Text(&'a str),
@@ -46,7 +49,9 @@ pub struct Look {
     /// The user asked for less motion.
     pub still: bool,
     /// The last glass drawn, because its shadow is the slowest part.
-    glass: Option<((u32, u32, [bool; 3], u32), Pixmap)>,
+    glass: Option<((u32, u32, [bool; 4], u32), Pixmap)>,
+    /// A text was asked for that no font here can show.
+    lacking: bool,
 }
 
 /// Wrapped text, ready to draw.
@@ -56,11 +61,13 @@ pub struct Block {
     line: f32,
     /// Where each line starts in the text.
     pub starts: Vec<usize>,
+    /// Where the paragraph of each line starts.
+    paragraphs: Vec<usize>,
 }
 
 impl Look {
     pub fn new(scale: f32) -> Look {
-        Look { fonts: FontSystem::new(), glyphs: SwashCache::new(), dark: false, family: "sans-serif".into(), scale, blurred: false, plain: false, still: false, glass: None }
+        Look { fonts: FontSystem::new(), glyphs: SwashCache::new(), dark: false, family: "sans-serif".into(), scale, blurred: false, plain: false, still: false, glass: None, lacking: false }
     }
 
     pub fn colours(&self) -> &'static Colours {
@@ -76,8 +83,10 @@ impl Look {
         buf.shape_until_scroll(&mut self.fonts, false);
         // Glyph positions count from their paragraph.
         let paragraphs: Vec<usize> = std::iter::once(0).chain(t.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        let starts: Vec<usize> = buf.layout_runs().map(|r| paragraphs[r.line_i] + r.glyphs.first().map_or(0, |g| g.start)).collect();
-        Block { lines: starts.len(), buf, line, starts }
+        let paragraphs: Vec<usize> = buf.layout_runs().map(|r| paragraphs[r.line_i]).collect();
+        // The first letter is not the first glyph where writing goes from right to left.
+        let starts: Vec<usize> = buf.layout_runs().zip(&paragraphs).map(|(r, p)| p + r.glyphs.iter().map(|g| g.start).min().unwrap_or(0)).collect();
+        Block { lines: starts.len(), buf, line, starts, paragraphs }
     }
 
     /// Draws lines `from..to` of a block at x, y. Text from byte `loose` on may still change: it has a dotted
@@ -89,9 +98,8 @@ impl Look {
         for (n, run) in b.buf.layout_runs().enumerate().filter(|(n, _)| lines.contains(n)) {
             widest = widest.max(run.line_w / s);
             let base = y * s + run.line_y - lines.start as f32 * b.line * s;
-            let first = run.glyphs.first().map_or(0, |g| g.start);
             for g in run.glyphs {
-                let soft = b.starts[n] + g.start - first >= loose;
+                let soft = b.paragraphs[n] + g.start >= loose;
                 let c = ink;
                 let p = g.physical((x * s, base), 1.0);
                 self.glyphs.with_pixels(&mut self.fonts, p.cache_key, Color::rgb(c.0, c.1, c.2), |gx, gy, col| {
@@ -117,6 +125,66 @@ impl Look {
             }
         }
         widest
+    }
+
+    /// A glass button or group on the glass: a little darker than its ground, or lighter in the dark, by `strength`.
+    pub fn wash(&self, pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, strength: f32) {
+        let (s, c) = (self.scale, self.colours().ink);
+        if let Some(p) = shape(x * s, y * s, w * s, h * s, r * s) {
+            let f = |v: u8| v as f32 / 255.0;
+            pix.fill_path(&p, &tint(f(c.0), f(c.1), f(c.2), strength), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    /// A group of rows: slightly raised glass that catches the light along its edge.
+    pub fn card(&self, pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
+        const R: f32 = 16.0;
+        self.wash(pix, x, y, w, h, R, if self.dark { 0.07 } else { 0.05 });
+        if self.plain {
+            return self.outline(pix, x, y, w, h, R, self.colours().ink, 1.0);
+        }
+        let s = self.scale;
+        if let Some(p) = shape((x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (h - 1.0) * s, (R - 0.5) * s) {
+            let e = if self.dark { [0.20, 0.05, 0.10] } else { [0.95, 0.45, 0.80] };
+            let light = down(y * s, (y + h) * s, &[(0.0, 1.0, e[0]), (0.5, 1.0, e[1]), (1.0, 1.0, e[2])]);
+            pix.stroke_path(&p, &light, &Stroke { width: s, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+
+    /// Ink for what matters less, still with enough contrast to read.
+    pub fn soft(&self) -> Rgb {
+        let (a, b) = (self.colours().ink, self.colours().surface);
+        let share = if self.plain { 1.0 } else { 0.70 };
+        let f = |a: u8, b: u8| (a as f32 * share + b as f32 * (1.0 - share)) as u8;
+        (f(a.0, b.0), f(a.1, b.1), f(a.2, b.2))
+    }
+
+    /// Whether this computer has a font for the text.
+    pub fn writes(&mut self, t: &str) -> bool {
+        let yes = self.block(t, 13.0, 20.0, None).buf.layout_runs().all(|r| r.glyphs.iter().all(|g| g.glyph_id != 0));
+        self.lacking |= !yes;
+        yes
+    }
+
+    /// Looks for new fonts, if one was lacking.
+    pub fn find_fonts(&mut self) {
+        if std::mem::take(&mut self.lacking) {
+            self.fonts = FontSystem::new();
+            self.glyphs = SwashCache::new();
+        }
+    }
+
+    /// A line through the given points, with round ends.
+    pub fn line(&self, pix: &mut Pixmap, points: &[(f32, f32)], c: Rgb, thick: f32) {
+        let s = self.scale;
+        let mut p = PathBuilder::new();
+        for (i, (x, y)) in points.iter().enumerate() {
+            if i == 0 { p.move_to(x * s, y * s) } else { p.line_to(x * s, y * s) }
+        }
+        if let Some(p) = p.finish() {
+            let line = Stroke { width: thick * s, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+            pix.stroke_path(&p, &paint(c), &line, Transform::identity(), None);
+        }
     }
 
     /// Draws one line with its top at `y`; returns its width.
@@ -190,7 +258,7 @@ impl Look {
 
     /// The strip's empty surface: a drop of glass with its shadow around it. The size is without the shadow.
     pub fn panel(&mut self, w: f32, h: f32, glass: Glass) -> Pixmap {
-        let key = (w as u32, h as u32, [self.dark, glass == Glass::Text, self.plain], self.scale.to_bits());
+        let key = (w as u32, h as u32, [self.dark, glass != Glass::Clear, glass == Glass::Window, self.plain], self.scale.to_bits());
         if let Some((k, p)) = &self.glass {
             if *k == key {
                 return p.clone();
@@ -214,7 +282,7 @@ impl Look {
         let mut cut = tint(0.0, 0.0, 0.0, 1.0);
         cut.blend_mode = tiny_skia::BlendMode::Clear;
         pix.fill_path(&body, &cut, FillRule::Winding, id, None);
-        let solid = if self.plain { (1.0, 1.0) } else if glass == Glass::Clear { CLEAR } else if self.blurred { TEXT_BLURRED } else { TEXT };
+        let solid = if self.plain { (1.0, 1.0) } else if glass == Glass::Clear { CLEAR } else if glass == Glass::Window { if self.blurred { WINDOW_BLURRED } else { WINDOW } } else if self.blurred { TEXT_BLURRED } else { TEXT };
         let c = self.colours().surface;
         let f = |v: u8| v as f32 / 255.0;
         pix.fill_path(&body, &tint(f(c.0), f(c.1), f(c.2), if self.dark { solid.1 } else { solid.0 }), FillRule::Winding, id, None);
