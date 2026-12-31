@@ -24,9 +24,9 @@ GNOME asks once whether Spee may use its shortcuts. Press **Add**.
 |---|---|
 | **Start** | Tap `Super+Z`, or hold it while you speak |
 | **Finish** | Tap again, release, or just stop talking: a line shows the seconds left |
-| **Cancel** | `Super+Shift+Z`, or click the cross on the strip |
+| **Cancel** | `Super+Shift+Z` (your own keys plus `Shift`), or click the cross on the strip |
 | **Get your last text back** | Open Spee from the app menu |
-| **Other keys** | GNOME: Settings › Apps › Spee. KDE: System Settings › Shortcuts |
+| **Other keys** | Open Spee, click **Shortcut** and press the keys you want |
 
 If there is no text field, the text goes to your clipboard and Spee says so.
 
@@ -35,6 +35,8 @@ If there is no text field, the text goes to your clipboard and Spee says so.
 Open Spee from the app menu. English, Russian and Ukrainian are already there. Under **Language**, pick another one: Spee downloads it (30 to 40 MB, from [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR)), checks it and switches to it. Spee listens in one language at a time.
 
 If a language needs a font your computer doesn't have, the list says which package to install.
+
+On a window manager without an app menu, such as i3, run `spee` to open the window. Keys can also be set in its own configuration: `spee --toggle` starts and stops, `spee --cancel` cancels. i3 starts only what its configuration names, so for starting at login add `exec spee --background` there.
 
 In the same window you can turn starting at login and automatic updates on or off.
 

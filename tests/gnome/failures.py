@@ -21,9 +21,9 @@ def clip(d, what='text'):
     return r.stdout.strip()
 
 
-def start(d):
+def start(d, how=('--background',)):
     d.mic()
-    s = d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
+    s = d.run([ROOT + '/target/release/spee', *how], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     time.sleep(3.5)
     return s
 
@@ -73,7 +73,7 @@ def part_paste(d):
 
 
 def part_window(d):
-    s = start(d)
+    s = start(d, ())
     d.click(445, 308)  # Cancel
     time.sleep(1.5)
     d.shot('no-shortcut')

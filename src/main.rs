@@ -13,6 +13,7 @@ mod languages;
 mod oldkeys;
 mod power;
 mod remote;
+mod keys;
 mod shortcut;
 mod sublime;
 mod ui;
@@ -36,6 +37,8 @@ pub enum Msg {
     Level(f32),
     /// The shortcut names, or None if there is no shortcut.
     Shortcuts(Option<(String, String)>),
+    /// The desktop or the user did not want the new keys.
+    KeysRefused,
     Focus(bool),
     Password,
     /// Look for typed text in the field.
@@ -231,16 +234,19 @@ fn main() {
         Err(e) => return eprintln!("Spee needs a desktop session: {e}"),
     };
     let _ = session.object_server().at(PATH, Remote(tx.clone().into()));
-    let reply = session.request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into());
-    if !matches!(reply, Ok(zbus::fdo::RequestNameReply::PrimaryOwner)) {
-        if !background {
-            let startup = std::env::var("DESKTOP_STARTUP_ID").or(std::env::var("XDG_ACTIVATION_TOKEN")).unwrap_or_default();
-            let r = Proxy::new(&session, NAME, PATH, NAME).and_then(|p| p.call_method("Open", &(startup,)).map(drop));
-            if let Err(e) = r {
-                eprintln!("Spee is running but does not answer: {e}");
-            }
+    let startup = std::env::var("DESKTOP_STARTUP_ID").or(std::env::var("XDG_ACTIVATION_TOKEN")).unwrap_or_default();
+    let mut tries = 0;
+    while !matches!(session.request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into()), Ok(zbus::fdo::RequestNameReply::PrimaryOwner)) {
+        if background {
+            return;
         }
-        return;
+        // Another Spee is running and shows its window, unless it is just about to end.
+        match Proxy::new(&session, NAME, PATH, NAME).and_then(|p| p.call_method("Open", &(&startup,)).map(drop)) {
+            Ok(()) => return,
+            Err(e) if tries == 20 => return eprintln!("Spee is running but does not answer: {e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+        tries += 1;
     }
     shortcut::register(&session);
 
@@ -282,14 +288,34 @@ fn main() {
     let busy = power::watch(&session, &tx);
     let (mut away, mut screen_gone, mut portal_gone) = (false, false, false);
     let (ask, asked) = channel::<()>();
+    let wish = std::sync::Arc::new(std::sync::Mutex::new(keys::Keys::saved()));
+    let (to_portal, bye) = (session.clone(), session.clone());
     {
-        let tx = tx.clone();
+        let (tx, wish) = (tx.clone(), wish.clone());
         std::thread::spawn(move || {
             use shortcut::End;
-            let mut failed = 0;
+            let (mut failed, mut had) = (0, false);
             for n in 1.. {
-                let wait = match shortcut::run(&session, &tx, n) {
-                    Ok(End::Declined) => None,
+                let want = *wish.lock().unwrap();
+                let wait = match shortcut::run(&session, &tx, n, want) {
+                    Ok(End::Changed) => {
+                        while asked.try_recv().is_ok() {}
+                        had = true;
+                        continue;
+                    }
+                    // The old ones stay.
+                    Ok(End::Declined) if want != keys::Keys::saved() => {
+                        *wish.lock().unwrap() = keys::Keys::saved();
+                        let _ = tx.send(Msg::KeysRefused);
+                        if std::mem::take(&mut had) {
+                            continue;
+                        }
+                        None
+                    }
+                    Ok(End::Declined) => {
+                        let _ = tx.send(Msg::Shortcuts(None));
+                        None
+                    }
                     Ok(End::Lost) => {
                         debug(|| "the shortcut portal is gone".into());
                         // Its release would never arrive.
@@ -305,7 +331,7 @@ fn main() {
                         let old = if std::env::var_os("WAYLAND_DISPLAY").is_none() {
                             oldkeys::grab(&tx).map_err(|e| debug(|| format!("shortcut grab: {e}"))).is_ok()
                         } else {
-                            absent && oldkeys::gnome(&tx)
+                            absent && oldkeys::gnome(&tx, want)
                         };
                         failed += 1;
                         match old {
@@ -350,6 +376,12 @@ fn main() {
         let _ = reload.send(engine::Cmd::Load);
     };
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    // Whoever starts Spee wants to see that it is there.
+    if let (Some(u), false) = (&mut ui, background) {
+        u.keys = (keys::Keys::saved().name(), keys::Keys::saved().cancel().name());
+        u.open_window(Top::NoText, &startup);
+        debug(|| format!("window {:.0} ms after the start", start.elapsed().as_secs_f64() * 1e3));
+    }
     loop {
         // Idle means asleep: no timer runs between dictations.
         let moving = ui.as_ref().is_some_and(|u| u.moving());
@@ -393,15 +425,22 @@ fn main() {
             Ok(Msg::Shortcuts(keys)) => {
                 has_shortcut = keys.is_some();
                 asking = false;
+                if let (Some(u), None) = (&mut ui, &keys) {
+                    u.keys.0 = keys::Keys::saved().name();
+                }
                 match (keys, &mut ui) {
                     (Some(k), Some(u)) => {
-                        u.keys = k;
-                        u.close_window();
+                        if u.needs_shortcut() {
+                            u.close_window();
+                        }
+                        u.keys_set(k);
                     }
+                    (None, Some(u)) if u.needs_shortcut() => u.keys_refused(),
                     (None, _) if !background => open = Some(String::new()),
                     _ => {}
                 }
-                (has_shortcut && first_start()).then_some(In::Welcome)
+                // The window says the same.
+                (has_shortcut && first_start() && !ui.as_ref().is_some_and(|u| u.window_open())).then_some(In::Welcome)
             }
             Ok(Msg::Focus(on)) => {
                 // Terminals lose and regain the focus when a shortcut is pressed, which looks just like switching apps.
@@ -409,6 +448,11 @@ fn main() {
                 if on {
                     ime.show(&live);
                 }
+                None
+            }
+            Ok(Msg::KeysRefused) => {
+                asking = false;
+                ui.iter_mut().for_each(|u| u.keys_refused());
                 None
             }
             Ok(Msg::Password) => Some(In::PasswordField),
@@ -447,6 +491,7 @@ fn main() {
                 None
             }
             Ok(Msg::Stop) => {
+                let _ = bye.release_name(NAME);
                 ime.quit();
                 oldkeys::remove_gnome();
                 return;
@@ -537,12 +582,32 @@ fn main() {
                     }
                     None
                 }
+                Some(Action::Keys(k)) => {
+                    if oldkeys::holding() {
+                        let names = oldkeys::change(k);
+                        has_shortcut |= names.is_some();
+                        ui.iter_mut().for_each(|u| match &names {
+                            Some(n) => u.keys_set(n.clone()),
+                            None => u.keys_taken(&k.name()),
+                        });
+                    } else if asking {
+                        ui.iter_mut().for_each(|u| u.keys_refused());
+                    } else {
+                        asking = true;
+                        *wish.lock().unwrap() = k;
+                        let _ = ask.send(());
+                        shortcut::other(&to_portal);
+                    }
+                    None
+                }
                 Some(Action::Quit) => {
+                    // From here on, a new Spee may start.
+                    let _ = bye.release_name(NAME);
                     ime.quit();
                     oldkeys::remove_gnome();
                     return;
                 }
-                Some(Action::Languages | Action::Back | Action::Close | Action::Drag) | None => None,
+                Some(Action::Languages | Action::ChangeKeys | Action::Back | Action::Close | Action::Drag) | None => None,
             },
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,

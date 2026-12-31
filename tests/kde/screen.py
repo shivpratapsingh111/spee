@@ -1,6 +1,6 @@
 """The X server dies and comes back: Spee starts again by itself."""
 import os, subprocess, sys, time
-s = subprocess.Popen(['/s/target/release/spee'], stderr=open('/out/spee.log', 'a'), env={**os.environ, 'SPEE_DEBUG': '1', 'SPEE_MODELS': '/s/models'}); time.sleep(2.5)
+s = subprocess.Popen(['/s/target/release/spee', '--background'], stderr=open('/out/spee.log', 'a'), env={**os.environ, 'SPEE_DEBUG': '1', 'SPEE_MODELS': '/s/models'}); time.sleep(2.5)
 subprocess.run(['pkill', '-9', 'Xvfb']); time.sleep(1)
 subprocess.Popen(['Xvfb', ':7', '-screen', '0', '1280x800x24'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(3)
 subprocess.Popen(['xfwm4'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)

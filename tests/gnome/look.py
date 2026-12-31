@@ -9,7 +9,7 @@ with Desk() as d:
     # Tells X11 programs the text size.
     d.run(['/usr/libexec/gsd-xsettings'], 'xsettings')
     time.sleep(1)
-    d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
+    d.run([ROOT + '/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     time.sleep(3)
     d.allow()
     time.sleep(0.5)

@@ -35,7 +35,7 @@ def whole(s):
 
 with Desk() as d:
     d.mic()
-    spee = d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
+    spee = d.run([ROOT + '/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     wait(lambda: 'ibus' in open(RUN + '/spee.log').read(), 10, 'Spee')
     time.sleep(2)
     d.allow()

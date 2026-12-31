@@ -3,7 +3,8 @@
 
 use crate::draw::{ease, Look, Piece::*, SHADOW};
 use crate::languages::{Language, ALL};
-use crate::{install, sublime};
+use crate::keys::{Keys, Pressed};
+use crate::{install, oldkeys, sublime};
 use std::time::Instant;
 use tiny_skia::Pixmap;
 
@@ -25,6 +26,8 @@ pub enum Action {
     Cancel,
     Copy,
     SetShortcut,
+    /// Uses these keys from now on.
+    Keys(Keys),
     /// Adds or removes Sublime Text's add-on.
     Sublime,
     /// Starting at login.
@@ -37,6 +40,8 @@ pub enum Action {
     Quit,
     // These stay inside the window.
     Languages,
+    /// Waits for new keys, or stops waiting.
+    ChangeKeys,
     Back,
     Close,
     Drag,
@@ -86,6 +91,9 @@ pub struct Window {
     copied: bool,
     /// Sublime Text's folder could not be written.
     refused: bool,
+    choosing: Choosing,
+    /// What is wrong with the keys pressed last.
+    note: Option<String>,
     /// The languages are open.
     list: bool,
     query: String,
@@ -133,6 +141,16 @@ struct Slide {
     way: f32,
 }
 
+/// How far choosing a new shortcut is.
+#[derive(Clone, Copy, PartialEq)]
+enum Choosing {
+    No,
+    /// The next keys count.
+    Listening,
+    /// The desktop has to agree.
+    Asking,
+}
+
 enum Row {
     Title(&'static str),
     Of(&'static Language),
@@ -141,7 +159,7 @@ enum Row {
 impl Window {
     pub fn new(top: Top) -> Window {
         Window {
-            top, copied: false, refused: false, list: false, query: String::new(), focus: 0, ring: false, hover: None, scroll: 0,
+            top, copied: false, refused: false, choosing: Choosing::No, note: None, list: false, query: String::new(), focus: 0, ring: false, hover: None, scroll: 0,
             lines: (0, 0), areas: vec![], order: vec![], room: 800.0,
             moving: false, glass: 0.0, tallest: 0.0, tall: 0.0, changing: false, still: false, hover_at: Instant::now(), turns: vec![], page: None, slide: None,
         }
@@ -153,6 +171,57 @@ impl Window {
 
     pub fn refused(&mut self, yes: bool) {
         self.refused = yes;
+    }
+
+    /// Whether the next keys are the new shortcut.
+    pub fn listening(&self) -> bool {
+        self.choosing == Choosing::Listening
+    }
+
+    pub fn stop_listening(&mut self) {
+        if self.listening() {
+            (self.choosing, self.note) = (Choosing::No, None);
+        }
+    }
+
+    /// Keys pressed while listening.
+    pub fn keys(&mut self, state: u16, sym: u32) -> Option<Action> {
+        match Keys::pressed(state, sym) {
+            // Escape
+            Pressed::Plain if sym == 0xff1b => self.stop_listening(),
+            Pressed::Plain => self.note = Some("Use Super, Ctrl or Alt too".into()),
+            Pressed::NotYet => {}
+            Pressed::Good(k) => {
+                (self.choosing, self.note) = (Choosing::Asking, None);
+                return Some(Action::Keys(k));
+            }
+        }
+        None
+    }
+
+    /// The new shortcut works.
+    pub fn keys_set(&mut self) {
+        if self.choosing == Choosing::Asking {
+            (self.choosing, self.note) = (Choosing::No, None);
+            if self.top == Top::NoShortcut {
+                self.top = Top::NoText;
+                (self.focus, self.ring) = (0, false);
+            }
+        }
+    }
+
+    /// Another program has these keys.
+    pub fn keys_taken(&mut self, name: &str) {
+        (self.choosing, self.note) = (Choosing::Listening, Some(format!("{name} is taken")));
+    }
+
+    /// The desktop or the user said no.
+    pub fn keys_refused(&mut self) {
+        (self.choosing, self.note) = (Choosing::No, Some("Shortcut not changed".into()));
+    }
+
+    pub fn needs_shortcut(&self) -> bool {
+        self.top == Top::NoShortcut
     }
 
     fn at(&self, x: f32, y: f32) -> Option<Action> {
@@ -170,7 +239,11 @@ impl Window {
     }
 
     pub fn click(&mut self, x: f32, y: f32) -> Option<Action> {
-        let a = self.at(x, y)?;
+        let a = self.at(x, y);
+        if !matches!(a, Some(Action::ChangeKeys | Action::SetShortcut)) {
+            self.stop_listening();
+        }
+        let a = a?;
         self.ring = false;
         if let Some(i) = self.order.iter().position(|o| *o == a) {
             self.focus = i;
@@ -192,6 +265,15 @@ impl Window {
                 if !self.list {
                     self.focus = usize::from(self.top != Top::NoText);
                 }
+                None
+            }
+            Action::ChangeKeys | Action::SetShortcut if a == Action::ChangeKeys || oldkeys::holding() => {
+                self.choosing = match self.choosing {
+                    Choosing::No => Choosing::Listening,
+                    Choosing::Listening => Choosing::No,
+                    Choosing::Asking => Choosing::Asking,
+                };
+                self.note = None;
                 None
             }
             a => Some(a),
@@ -435,8 +517,9 @@ impl Window {
     }
 
     /// The settings that exist on this computer, with the state of each switch.
-    fn settings(&self) -> Vec<(&'static str, Action, Option<bool>)> {
-        let mut rows = vec![("Language", Action::Languages, None), ("Start at login", Action::Login, Some(install::starts_at_login()))];
+    fn settings(&self) -> Vec<(&str, Action, Option<bool>)> {
+        let keys = self.note.as_deref().unwrap_or("Shortcut");
+        let mut rows = vec![("Language", Action::Languages, None), (keys, Action::ChangeKeys, None), ("Start at login", Action::Login, Some(install::starts_at_login()))];
         if let Some(on) = install::updates() {
             rows.push(("Update automatically", Action::Updates, Some(on)));
         }
@@ -467,18 +550,19 @@ impl Window {
         let top = 14.0 + shown as f32 * TEXT_LINE + if button { 48.0 } else { 14.0 };
 
         let first = self.first();
-        let rows = self.settings();
+        let rows: Vec<_> = self.settings().into_iter().map(|(l, a, on)| (l.to_string(), a, on)).collect();
 
         let settings = HEAD + top + 14.0;
         let end = settings + rows.len() as f32 * ROW + 2.0 * EDGE;
         let tall = (end + 14.0 + 30.0 + PAD).round();
         let mut pix = look.canvas(WIDTH + 2.0 * SHADOW, tall + 2.0 * SHADOW);
 
+        let lacking = if oldkeys::holding() { format!("{go} already belongs to another app.") } else { "Spee needs a shortcut to start.".into() };
         let y = SHADOW + HEAD;
         look.card(&mut pix, left, y, WIDTH - 2.0 * PAD, top);
         match &block {
             Some(b) => drop(look.put(&mut pix, b, left + 18.0, y + 14.0, c.ink, self.scroll..self.scroll + shown, usize::MAX)),
-            None if self.top == Top::NoShortcut => drop(look.text(&mut pix, "Spee needs a shortcut to start.", left + 18.0, y + 14.0, 14.0, c.ink, false)),
+            None if self.top == Top::NoShortcut => drop(look.text(&mut pix, &lacking, left + 18.0, y + 14.0, 14.0, c.ink, false)),
             None => drop(look.pieces(&mut pix, &[Text("Press"), Key(go), Text("and start speaking.")], left + 18.0, y + 15.0, c.ink)),
         }
         if lines > shown {
@@ -498,14 +582,20 @@ impl Window {
                 look.wash(&mut pix, left + 18.0, y - 0.5, WIDTH - 2.0 * PAD - 36.0, 1.0, 0.0, 0.10);
             }
             self.row(look, &mut pix, y, ROW, action);
-            look.text(&mut pix, label, left + 18.0, y + 12.0, 14.0, c.ink, false);
+            look.text(&mut pix, &label, left + 18.0, y + 12.0, 14.0, c.ink, false);
             match on {
                 Some(on) => {
                     let at = self.turn(action, on);
                     switch(look, &mut pix, right - 18.0 - 40.0, y + 10.0, at)
                 }
+                None if action == Action::ChangeKeys && self.choosing != Choosing::No => {
+                    let value = if self.listening() { "Press the new keys" } else { "Asking your desktop" };
+                    let w = look.width(value, 14.0);
+                    look.text(&mut pix, value, right - 18.0 - w, y + 12.0, 14.0, c.ink, false);
+                }
                 None => {
                     let value = match known.coming.last() {
+                        _ if action == Action::ChangeKeys => if self.needs_shortcut() { "None".into() } else { go.to_string() },
                         Some((l, share)) => format!("{} {:.0}%", l.name, share * 100.0),
                         None => known.chosen.name.to_string(),
                     };

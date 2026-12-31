@@ -29,7 +29,7 @@ class Test:
         open(self.note, 'w').write(text)
         self.packages = RUN + '/home/.config/sublime-text/Packages'
         d.mic()
-        d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
+        d.run([ROOT + '/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
         time.sleep(3.5)
         d.allow()
         d.run([APP, '-n', self.note + at], 'sublime')

@@ -29,7 +29,7 @@ def check(name, ok, note=''):
 
 with Desk() as d:
     d.mic()
-    d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
+    d.run([ROOT + '/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     log = lambda: open(RUN + '/spee.log').read()
     time.sleep(4)
     d.allow()

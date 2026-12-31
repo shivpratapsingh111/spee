@@ -109,7 +109,7 @@ def install():
     open(d + '/org.spee.InputMethod.desktop', 'w').write('[Desktop Entry]\nType=Application\nName=Spee\nExec=/s/target/release/spee --input-method\nX-KDE-Wayland-VirtualKeyboard=true\nNoDisplay=true\n')
 
 
-def spee(): return run(['/s/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS='/s/models')
+def spee(): return run(['/s/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS='/s/models')
 
 
 def log(): return open('/out/spee.log').read()
