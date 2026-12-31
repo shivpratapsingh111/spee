@@ -27,7 +27,7 @@ def check(name, ok, note=''):
 
 with Desk() as d:
     d.mic()
-    spee = d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
+    spee = d.run([ROOT + '/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     log = lambda: open(RUN + '/spee.log').read()
     wait(lambda: 'ibus' in log(), 10, 'Spee')
     time.sleep(2)

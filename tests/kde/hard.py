@@ -46,7 +46,7 @@ check('works again by itself after a crash', got.count('fellow') == 2, repr(got[
 subprocess.run(['pkill', '-f', 'input-method']); subprocess.run(['kwriteconfig6', '--file', 'kwinrc', '--group', 'Wayland', '--key', 'InputMethod', '--delete', '', '--notify'])
 time.sleep(0.3); s.terminate(); s.wait(5)
 subprocess.run(['kwriteconfig6', '--file', 'kwinrc', '--group', 'Wayland', '--key', 'InputMethod', os.path.expanduser('~/.local/share/applications/org.spee.InputMethod.desktop')])
-s = run(['/s/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS='/s/models', PATH='/tmp/bin:' + os.environ['PATH'])
+s = run(['/s/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS='/s/models', PATH='/tmp/bin:' + os.environ['PATH'])
 time.sleep(6)
 check('KDE missed the setting: asked again', 'asking again' in log() and log().rfind('connected') > log().rfind('asking again'))
 s.terminate(); s.wait(5); time.sleep(0.4)

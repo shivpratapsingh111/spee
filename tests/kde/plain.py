@@ -38,7 +38,7 @@ def read(f): return open(f).read() if os.path.exists(f) else 'NOTHING'
 
 
 if __name__ == '__main__':
-    s = run(['/s/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS='/s/models')
+    s = run(['/s/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS='/s/models')
     time.sleep(3)
     shot('welcome')
     xt = run(['xterm', '-e', 'bash', '-c', 'cat > /tmp/x.txt'], 'xterm'); time.sleep(1.5)

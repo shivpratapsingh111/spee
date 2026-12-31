@@ -42,7 +42,7 @@ with Desk() as d:
     sleep = lambda on: sysbus.emit_signal(None, '/org/freedesktop/login1', 'org.freedesktop.login1.Manager', 'PrepareForSleep', GLib.Variant('(b)', (on,)))
     lock = lambda on: d.bus.emit_signal(None, '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', GLib.Variant('(b)', (on,)))
     clip = lambda: subprocess.run(['env', 'GDK_BACKEND=x11', 'python3', ROOT + '/tests/gnome/owner.py', 'print', 'text'], env=d.env, capture_output=True, text=True, timeout=8).stdout.strip()
-    s = d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
+    s = d.run([ROOT + '/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     time.sleep(3)
     d.allow()
     time.sleep(0.5)

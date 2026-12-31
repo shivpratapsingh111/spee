@@ -234,16 +234,19 @@ fn main() {
         Err(e) => return eprintln!("Spee needs a desktop session: {e}"),
     };
     let _ = session.object_server().at(PATH, Remote(tx.clone().into()));
-    let reply = session.request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into());
-    if !matches!(reply, Ok(zbus::fdo::RequestNameReply::PrimaryOwner)) {
-        if !background {
-            let startup = std::env::var("DESKTOP_STARTUP_ID").or(std::env::var("XDG_ACTIVATION_TOKEN")).unwrap_or_default();
-            let r = Proxy::new(&session, NAME, PATH, NAME).and_then(|p| p.call_method("Open", &(startup,)).map(drop));
-            if let Err(e) = r {
-                eprintln!("Spee is running but does not answer: {e}");
-            }
+    let startup = std::env::var("DESKTOP_STARTUP_ID").or(std::env::var("XDG_ACTIVATION_TOKEN")).unwrap_or_default();
+    let mut tries = 0;
+    while !matches!(session.request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into()), Ok(zbus::fdo::RequestNameReply::PrimaryOwner)) {
+        if background {
+            return;
         }
-        return;
+        // Another Spee is running and shows its window, unless it is just about to end.
+        match Proxy::new(&session, NAME, PATH, NAME).and_then(|p| p.call_method("Open", &(&startup,)).map(drop)) {
+            Ok(()) => return,
+            Err(e) if tries == 20 => return eprintln!("Spee is running but does not answer: {e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+        tries += 1;
     }
     shortcut::register(&session);
 
@@ -286,7 +289,7 @@ fn main() {
     let (mut away, mut screen_gone, mut portal_gone) = (false, false, false);
     let (ask, asked) = channel::<()>();
     let wish = std::sync::Arc::new(std::sync::Mutex::new(keys::Keys::saved()));
-    let to_portal = session.clone();
+    let (to_portal, bye) = (session.clone(), session.clone());
     {
         let (tx, wish) = (tx.clone(), wish.clone());
         std::thread::spawn(move || {
@@ -373,6 +376,12 @@ fn main() {
         let _ = reload.send(engine::Cmd::Load);
     };
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    // Whoever starts Spee wants to see that it is there.
+    if let (Some(u), false) = (&mut ui, background) {
+        u.keys = (keys::Keys::saved().name(), keys::Keys::saved().cancel().name());
+        u.open_window(Top::NoText, &startup);
+        debug(|| format!("window {:.0} ms after the start", start.elapsed().as_secs_f64() * 1e3));
+    }
     loop {
         // Idle means asleep: no timer runs between dictations.
         let moving = ui.as_ref().is_some_and(|u| u.moving());
@@ -430,7 +439,8 @@ fn main() {
                     (None, _) if !background => open = Some(String::new()),
                     _ => {}
                 }
-                (has_shortcut && first_start()).then_some(In::Welcome)
+                // The window says the same.
+                (has_shortcut && first_start() && !ui.as_ref().is_some_and(|u| u.window_open())).then_some(In::Welcome)
             }
             Ok(Msg::Focus(on)) => {
                 // Terminals lose and regain the focus when a shortcut is pressed, which looks just like switching apps.
@@ -481,6 +491,7 @@ fn main() {
                 None
             }
             Ok(Msg::Stop) => {
+                let _ = bye.release_name(NAME);
                 ime.quit();
                 oldkeys::remove_gnome();
                 return;
@@ -590,6 +601,8 @@ fn main() {
                     None
                 }
                 Some(Action::Quit) => {
+                    // From here on, a new Spee may start.
+                    let _ = bye.release_name(NAME);
                     ime.quit();
                     oldkeys::remove_gnome();
                     return;

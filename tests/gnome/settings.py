@@ -87,7 +87,7 @@ class Test:
         return open(f).read().removesuffix('\n')
 
     def start(self):
-        self.p = self.d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models',
+        self.p = self.d.run([ROOT + '/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models',
                             SPEE_LANGUAGES_FROM=f'http://127.0.0.1:{web.server_port}', **self.extra)
 
     def log(self):
@@ -142,7 +142,7 @@ def part_look(d):
     time.sleep(1.2)
     d.shot('languages-contrast')
     f = RUN + '/home/.config/autostart/org.spee.Spee.desktop'
-    t.keys(ESC, TAB, ENTER)
+    t.keys(ESC, TAB, TAB, ENTER)
     time.sleep(0.3)
     on = os.path.exists(f) and 'Hidden' not in open(f).read() and 'target/release/spee --background' in open(f).read()
     t.keys(ENTER)
@@ -379,7 +379,24 @@ def part_keys(d):
     works(X, 'also after a new start, without a question')
 
 
-PARTS = {'keys': part_keys, 'cross': part_cross, 'mouse': part_mouse, 'look': part_look, 'languages': part_languages, 'scripts': part_scripts}
+def part_start(d):
+    """Quit, and at once started again from the app menu: the window comes each time, and soon."""
+    t = Test(d)
+    for i in range(4):
+        old, n = t.p, t.log().count('after the start')
+        subprocess.run([ROOT + '/target/release/spee', '--quit'], env=d.env, timeout=5)
+        began = time.time()
+        t.p = d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
+        while t.log().count('after the start') == n and time.time() - began < 10:
+            time.sleep(0.01)
+        took = time.time() - began
+        old.wait(5)
+        check('quit and started again', took < 2, f'{took:.2f} s')
+        time.sleep(1)
+    d.shot('start')
+
+
+PARTS = {'start': part_start, 'keys': part_keys, 'cross': part_cross, 'mouse': part_mouse, 'look': part_look, 'languages': part_languages, 'scripts': part_scripts}
 for n in (sys.argv[1:] or PARTS) if __name__ == "__main__" else ():
     with Desk() as d:
         PARTS[n](d)

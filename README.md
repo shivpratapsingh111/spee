@@ -36,7 +36,7 @@ Open Spee from the app menu. English, Russian and Ukrainian are already there. U
 
 If a language needs a font your computer doesn't have, the list says which package to install.
 
-On a window manager without an app menu, such as i3, run `spee` to open the window. Keys can also be set in its own configuration: `spee --toggle` starts and stops, `spee --cancel` cancels.
+On a window manager without an app menu, such as i3, run `spee` to open the window. Keys can also be set in its own configuration: `spee --toggle` starts and stops, `spee --cancel` cancels. i3 starts only what its configuration names, so for starting at login add `exec spee --background` there.
 
 In the same window you can turn starting at login and automatic updates on or off.
 

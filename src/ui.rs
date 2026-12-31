@@ -626,6 +626,10 @@ impl Ui {
         self.paint_window();
     }
 
+    pub fn window_open(&self) -> bool {
+        self.window.is_some()
+    }
+
     /// The window only says that a shortcut is missing.
     pub fn needs_shortcut(&self) -> bool {
         self.window.as_ref().is_some_and(|w| w.in_it.needs_shortcut())

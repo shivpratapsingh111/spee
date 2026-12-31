@@ -22,7 +22,7 @@ with Desk() as d:
     time.sleep(0.5)
     d.run(['/usr/libexec/gsd-media-keys'], 'media')
     time.sleep(2)
-    s = d.run([ROOT + '/target/release/spee'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
+    s = d.run([ROOT + '/target/release/spee', '--background'], 'spee', SPEE_DEBUG='1', SPEE_MODELS=ROOT + '/models')
     time.sleep(3)
     check('two shortcuts added, the own one kept', own().count('/custom0/') == 1 and own().count('/spee') == 2, own())
     open(RUN + '/note.txt', 'w').close()
