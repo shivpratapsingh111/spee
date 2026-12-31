@@ -252,7 +252,7 @@ def part_mouse(d):
         y = next(y for y in range(40, 700) if sum(light(x, y) for x in range(1280)) > 300)
         return next(x for x in range(1280) if light(x, y + 60)), y
     x, y = edges('mouse-0')
-    d.click(x + 350, y + 170)
+    d.click(x + 350, y + 214)
     time.sleep(0.4)
     check('a click on the switch', os.path.exists(f), (x, y))
     d.click(x + 100, y + 125)
@@ -335,7 +335,51 @@ def part_cross(d):
     check('a click on the cross cancels, also after the strip grew', t.log().count('inserted') == n)
 
 
-PARTS = {'cross': part_cross, 'mouse': part_mouse, 'look': part_look, 'languages': part_languages, 'scripts': part_scripts}
+def part_keys(d):
+    """Another shortcut, chosen in the window. GNOME asks once more; saying no keeps the old one."""
+    X, C = KEYS['x'], KEYS['c']
+    t = Test(d)
+    f = RUN + '/home/.local/state/spee/shortcut'
+    saved = lambda: open(f).read().strip() if os.path.exists(f) else ''
+    heard = lambda: t.log().count('first sound')
+
+    def works(k, name):
+        n = heard()
+        d.keys(SUPER, k)
+        time.sleep(1.2)
+        d.keys(SUPER, LEFTSHIFT, k)
+        time.sleep(0.8)
+        return check(name, heard() == n + 1)
+
+    t.open()
+    t.keys(TAB, TAB, ENTER)
+    d.shot('keys-listening')
+    t.keys((SUPER, X))
+    time.sleep(1.5)
+    d.shot('keys-asked')
+    d.click(843, 308)
+    time.sleep(1.5)
+    d.shot('keys-set')
+    check('other keys are kept', saved() == '64 120', saved())
+    works(X, 'the new keys start a dictation')
+    n = heard()
+    d.keys(SUPER, Z)
+    time.sleep(1)
+    check('the old ones do not', heard() == n)
+    t.open()
+    t.keys(TAB, TAB, ENTER, (SUPER, C))
+    time.sleep(1.5)
+    d.shot('keys-asked-again')
+    t.keys(ESC)
+    time.sleep(2)
+    d.shot('keys-refused')
+    check('saying no changes nothing', saved() == '64 120', saved())
+    works(X, 'and the keys from before still work')
+    t.restart()
+    works(X, 'also after a new start, without a question')
+
+
+PARTS = {'keys': part_keys, 'cross': part_cross, 'mouse': part_mouse, 'look': part_look, 'languages': part_languages, 'scripts': part_scripts}
 for n in (sys.argv[1:] or PARTS) if __name__ == "__main__" else ():
     with Desk() as d:
         PARTS[n](d)

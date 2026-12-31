@@ -3,6 +3,7 @@
 
 use crate::core::{Problem, View};
 use crate::draw::{ease, Glass, Look, Piece::*, SHADOW};
+use crate::keys::{Keys, Pressed};
 use crate::window::{self, Action, Key as Press, Top};
 use crate::{languages, Msg, Setting};
 use std::sync::{mpsc::Sender, Arc};
@@ -45,6 +46,8 @@ struct Open {
     told: u16,
     /// Where it opens.
     at: (i32, i32),
+    /// The keyboard is ours while the user presses a new shortcut, or whoever has those keys would get them.
+    grabbed: bool,
     in_it: window::Window,
 }
 
@@ -230,6 +233,15 @@ impl Ui {
             }
             Event::LeaveNotify(_) => {
                 if self.window.as_mut()?.in_it.hover(-1.0, -1.0) {
+                    self.paint_window();
+                }
+                None
+            }
+            // Our own grab reports this too.
+            Event::FocusOut(f) if ![NotifyMode::GRAB, NotifyMode::UNGRAB].contains(&f.mode) => {
+                let w = self.window.as_mut()?;
+                if w.in_it.listening() {
+                    w.in_it.stop_listening();
                     self.paint_window();
                 }
                 None
@@ -493,14 +505,14 @@ impl Ui {
         self.rescale();
         self.look.find_fonts();
         let (id, gc) = (self.x.generate_id()?, self.x.generate_id()?);
-        let events = EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::KEY_PRESS | EventMask::POINTER_MOTION | EventMask::LEAVE_WINDOW;
+        let events = EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::KEY_PRESS | EventMask::POINTER_MOTION | EventMask::LEAVE_WINDOW | EventMask::FOCUS_CHANGE;
         let aux = CreateWindowAux::new().colormap(self.map).border_pixel(0).background_pixel(0).event_mask(events);
         self.x.create_window(32, id, self.screen.root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, self.visual, &aux)?;
         self.x.create_gc(gc, id, &CreateGCAux::new())?;
         let screen = self.monitor()?;
         let mut in_it = window::Window::new(top);
         in_it.room = screen.3 as f32 / self.look.scale;
-        self.window = Some(Open { id, gc, size: (0, 0), glass: 0, told: 0, at: (0, 0), in_it });
+        self.window = Some(Open { id, gc, size: (0, 0), glass: 0, told: 0, at: (0, 0), grabbed: false, in_it });
         let x = self.x.clone();
         let atom = |n: &[u8]| -> R<Atom> { Ok(x.intern_atom(false, n)?.reply()?.atom) };
         self.x.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, b"Spee")?;
@@ -595,7 +607,40 @@ impl Ui {
         self.paint_window();
     }
 
+    /// What came of the new shortcut: its names, or why not.
+    pub fn keys_set(&mut self, keys: (String, String)) {
+        self.keys = keys;
+        // The strip may be naming the old ones.
+        self.drawn = None;
+        self.window.iter_mut().for_each(|w| w.in_it.keys_set());
+        self.paint_window();
+    }
+
+    pub fn keys_taken(&mut self, name: &str) {
+        self.window.iter_mut().for_each(|w| w.in_it.keys_taken(name));
+        self.paint_window();
+    }
+
+    pub fn keys_refused(&mut self) {
+        self.window.iter_mut().for_each(|w| w.in_it.keys_refused());
+        self.paint_window();
+    }
+
+    /// The window only says that a shortcut is missing.
+    pub fn needs_shortcut(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.in_it.needs_shortcut())
+    }
+
     pub fn paint_window(&mut self) {
+        if let Some(w) = self.window.as_mut().filter(|w| w.grabbed != w.in_it.listening()) {
+            w.grabbed = !w.grabbed;
+            let _ = if w.grabbed {
+                self.x.grab_keyboard(false, w.id, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC).map(|c| c.reply()).map(drop)
+            } else {
+                self.x.ungrab_keyboard(x11rb::CURRENT_TIME).map(drop)
+            };
+            let _ = self.x.flush();
+        }
         if let Some(pix) = self.draw_window() {
             self.put_window(pix);
         }
@@ -632,6 +677,13 @@ impl Ui {
 
     fn window_key(&mut self, k: &KeyPressEvent) -> Option<Action> {
         crate::debug(|| format!("window key {}", k.detail));
+        if self.window.as_ref()?.in_it.listening() {
+            let syms = self.x.get_keyboard_mapping(k.detail, 1).ok()?.reply().ok()?.keysyms;
+            // Of a key with Cyrillic and Latin letters, the Latin one: desktops know its name.
+            let known = syms.iter().find(|s| matches!(Keys::pressed(k.state.into(), **s), Pressed::Good(_)));
+            let a = self.window.as_mut()?.in_it.keys(k.state.into(), *known.or(syms.first())?);
+            return self.pressed(a, None);
+        }
         let held = |m: KeyButMask| u16::from(k.state) & u16::from(m) != 0;
         let (shift, ctrl) = (held(KeyButMask::SHIFT), held(KeyButMask::CONTROL));
         // Key positions are the same on every Linux X server.

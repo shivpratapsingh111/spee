@@ -1,6 +1,6 @@
 //! The global shortcut, through the desktop's shortcut portal.
 
-use crate::{core::In, Msg};
+use crate::{core::In, keys::Keys, Msg};
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use zbus::blocking::{Connection, Proxy};
@@ -8,6 +8,7 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
 pub const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub const PATH: &str = "/org/freedesktop/portal/desktop";
+const OTHER: &str = "OtherKeys";
 const IFACE: &str = "org.freedesktop.portal.GlobalShortcuts";
 
 pub type Opts<'a> = HashMap<&'a str, Value<'a>>;
@@ -33,13 +34,15 @@ pub fn register(c: &Connection) {
 
 pub enum End {
     Declined,
+    /// The user wants other keys.
+    Changed,
     /// The portal ended or closed our session.
     Lost,
 }
 
 /// Asks the desktop for the shortcuts, then reports every press until the user declined or the portal is gone. `n`
 /// makes the names of repeated requests unique.
-pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<End> {
+pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32, want: Keys) -> zbus::Result<End> {
     let p = Proxy::new(c, PORTAL, PATH, IFACE)?;
     // One stream for everything, so a portal that ends is noticed in the right order.
     let bus = zbus::blocking::fdo::DBusProxy::new(c)?;
@@ -58,25 +61,36 @@ pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<End> {
     let session: String = a.get("session_handle").and_then(|v| v.try_clone().ok()?.try_into().ok()).ok_or(zbus::Error::InvalidReply)?;
     let session = ObjectPath::try_from(session)?;
 
-    let key = |d: &'static str, k: &'static str| Opts::from([("description", d.into()), ("preferred_trigger", k.into())]);
+    // Desktops remember the keys of a name and then ignore what we would like, so other keys need another name.
+    let ids = match want {
+        Keys::USUAL => ("dictate".to_string(), "cancel".to_string()),
+        k => (format!("dictate-{}-{}", k.mods, k.sym), format!("cancel-{}-{}", k.mods, k.sym)),
+    };
+    let triggers = (want.portal(), want.cancel().portal());
+    let key = |d: &'static str, k: &str| Opts::from([("description", d.into()), ("preferred_trigger", k.to_string().into())]);
     let keys = vec![
-        ("dictate", key("Start or stop dictation", "LOGO+z")),
-        ("cancel", key("Cancel dictation", "LOGO+SHIFT+z")),
+        (ids.0.as_str(), key("Start or stop dictation", &triggers.0)),
+        (ids.1.as_str(), key("Cancel dictation", &triggers.1)),
     ];
     let opts = Opts::from([("handle_token", t2.as_str().into())]);
     let a = request(c, &t2, || p.call_method("BindShortcuts", &(&session, keys, "", opts)).map(drop))?;
-    let bound: Vec<(String, Answer)> = a.get("shortcuts").and_then(|v| v.try_clone().ok()?.try_into().ok()).unwrap_or_default();
-    let name = |id: &str| -> Option<String> {
-        let (_, a) = bound.iter().find(|(i, _)| i == id)?;
-        a.get("trigger_description")?.try_clone().ok()?.try_into().ok()
+    let names = |bound: &[(String, Answer)]| {
+        let name = |id: &str| -> Option<String> {
+            let (_, a) = bound.iter().find(|(i, _)| i == id)?;
+            a.get("trigger_description")?.try_clone().ok()?.try_into().ok()
+        };
+        crate::debug(|| format!("shortcuts: {:?} {:?}", name(&ids.0), name(&ids.1)));
+        // KDE names no keys if another program has them.
+        name(&ids.0).filter(|d| !d.is_empty()).map(|d| (pretty(&d), pretty(&name(&ids.1).unwrap_or_default())))
     };
-    crate::debug(|| format!("shortcuts: {:?} {:?}", name("dictate"), name("cancel")));
-    let declined = name("dictate").is_none();
-    let _ = tx.send(Msg::Shortcuts(name("dictate").map(|d| (pretty(&d), pretty(&name("cancel").unwrap_or_default())))));
-
-    if declined {
+    let bound: Vec<(String, Answer)> = a.get("shortcuts").and_then(|v| v.try_clone().ok()?.try_into().ok()).unwrap_or_default();
+    let close = || c.call_method(Some(PORTAL), &session, Some("org.freedesktop.portal.Session"), "Close", &());
+    let Some(got) = names(&bound) else {
+        let _ = close();
         return Ok(End::Declined);
-    }
+    };
+    want.save();
+    let _ = tx.send(Msg::Shortcuts(Some(got)));
 
     let messages = zbus::blocking::MessageIterator::from(c);
     // Replaced while we were asking, so its successor has never heard of our session.
@@ -91,13 +105,24 @@ pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<End> {
             Some("Deactivated") => false,
             Some("NameOwnerChanged") if m.body().deserialize::<(&str, &str, &str)>().is_ok_and(|(n, old, _)| n == PORTAL && !old.is_empty()) => return Ok(End::Lost),
             Some("Closed") if h.path().is_some_and(|p| p.as_str() == session.as_str()) => return Ok(End::Lost),
+            Some("ShortcutsChanged") => {
+                // Changed in the desktop's settings.
+                if let Some(k) = m.body().deserialize::<(OwnedObjectPath, Vec<(String, Answer)>)>().ok().and_then(|(_, b)| names(&b)) {
+                    let _ = tx.send(Msg::Shortcuts(Some(k)));
+                }
+                continue;
+            }
+            Some(OTHER) => {
+                let _ = close();
+                return Ok(End::Changed);
+            }
             _ => continue,
         };
         let (_, id, _, _): (OwnedObjectPath, String, u64, Answer) = m.body().deserialize()?;
-        let e = match (id.as_str(), down) {
-            ("dictate", true) => In::KeyDown,
-            ("dictate", false) => In::KeyUp,
-            ("cancel", true) => In::Cancel,
+        let e = match down {
+            true if id == ids.0 => In::KeyDown,
+            false if id == ids.0 => In::KeyUp,
+            true if id == ids.1 => In::Cancel,
             _ => continue,
         };
         if tx.send(Msg::key(e)).is_err() {
@@ -105,6 +130,11 @@ pub fn run(c: &Connection, tx: &Sender<Msg>, n: u32) -> zbus::Result<End> {
         }
     }
     Ok(End::Lost)
+}
+
+/// The user wants other keys: ends `run`, by a message to ourselves.
+pub fn other(c: &Connection) {
+    let _ = c.emit_signal(c.unique_name(), crate::PATH, crate::NAME, OTHER, &());
 }
 
 /// Waits until the same portal has been there for three seconds, but no longer than half a minute.

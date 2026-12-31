@@ -13,6 +13,7 @@ mod languages;
 mod oldkeys;
 mod power;
 mod remote;
+mod keys;
 mod shortcut;
 mod sublime;
 mod ui;
@@ -36,6 +37,8 @@ pub enum Msg {
     Level(f32),
     /// The shortcut names, or None if there is no shortcut.
     Shortcuts(Option<(String, String)>),
+    /// The desktop or the user did not want the new keys.
+    KeysRefused,
     Focus(bool),
     Password,
     /// Look for typed text in the field.
@@ -282,14 +285,34 @@ fn main() {
     let busy = power::watch(&session, &tx);
     let (mut away, mut screen_gone, mut portal_gone) = (false, false, false);
     let (ask, asked) = channel::<()>();
+    let wish = std::sync::Arc::new(std::sync::Mutex::new(keys::Keys::saved()));
+    let to_portal = session.clone();
     {
-        let tx = tx.clone();
+        let (tx, wish) = (tx.clone(), wish.clone());
         std::thread::spawn(move || {
             use shortcut::End;
-            let mut failed = 0;
+            let (mut failed, mut had) = (0, false);
             for n in 1.. {
-                let wait = match shortcut::run(&session, &tx, n) {
-                    Ok(End::Declined) => None,
+                let want = *wish.lock().unwrap();
+                let wait = match shortcut::run(&session, &tx, n, want) {
+                    Ok(End::Changed) => {
+                        while asked.try_recv().is_ok() {}
+                        had = true;
+                        continue;
+                    }
+                    // The old ones stay.
+                    Ok(End::Declined) if want != keys::Keys::saved() => {
+                        *wish.lock().unwrap() = keys::Keys::saved();
+                        let _ = tx.send(Msg::KeysRefused);
+                        if std::mem::take(&mut had) {
+                            continue;
+                        }
+                        None
+                    }
+                    Ok(End::Declined) => {
+                        let _ = tx.send(Msg::Shortcuts(None));
+                        None
+                    }
                     Ok(End::Lost) => {
                         debug(|| "the shortcut portal is gone".into());
                         // Its release would never arrive.
@@ -305,7 +328,7 @@ fn main() {
                         let old = if std::env::var_os("WAYLAND_DISPLAY").is_none() {
                             oldkeys::grab(&tx).map_err(|e| debug(|| format!("shortcut grab: {e}"))).is_ok()
                         } else {
-                            absent && oldkeys::gnome(&tx)
+                            absent && oldkeys::gnome(&tx, want)
                         };
                         failed += 1;
                         match old {
@@ -393,11 +416,17 @@ fn main() {
             Ok(Msg::Shortcuts(keys)) => {
                 has_shortcut = keys.is_some();
                 asking = false;
+                if let (Some(u), None) = (&mut ui, &keys) {
+                    u.keys.0 = keys::Keys::saved().name();
+                }
                 match (keys, &mut ui) {
                     (Some(k), Some(u)) => {
-                        u.keys = k;
-                        u.close_window();
+                        if u.needs_shortcut() {
+                            u.close_window();
+                        }
+                        u.keys_set(k);
                     }
+                    (None, Some(u)) if u.needs_shortcut() => u.keys_refused(),
                     (None, _) if !background => open = Some(String::new()),
                     _ => {}
                 }
@@ -409,6 +438,11 @@ fn main() {
                 if on {
                     ime.show(&live);
                 }
+                None
+            }
+            Ok(Msg::KeysRefused) => {
+                asking = false;
+                ui.iter_mut().for_each(|u| u.keys_refused());
                 None
             }
             Ok(Msg::Password) => Some(In::PasswordField),
@@ -537,12 +571,30 @@ fn main() {
                     }
                     None
                 }
+                Some(Action::Keys(k)) => {
+                    if oldkeys::holding() {
+                        let names = oldkeys::change(k);
+                        has_shortcut |= names.is_some();
+                        ui.iter_mut().for_each(|u| match &names {
+                            Some(n) => u.keys_set(n.clone()),
+                            None => u.keys_taken(&k.name()),
+                        });
+                    } else if asking {
+                        ui.iter_mut().for_each(|u| u.keys_refused());
+                    } else {
+                        asking = true;
+                        *wish.lock().unwrap() = k;
+                        let _ = ask.send(());
+                        shortcut::other(&to_portal);
+                    }
+                    None
+                }
                 Some(Action::Quit) => {
                     ime.quit();
                     oldkeys::remove_gnome();
                     return;
                 }
-                Some(Action::Languages | Action::Back | Action::Close | Action::Drag) | None => None,
+                Some(Action::Languages | Action::ChangeKeys | Action::Back | Action::Close | Action::Drag) | None => None,
             },
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
