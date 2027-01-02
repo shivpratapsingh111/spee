@@ -109,7 +109,10 @@ impl Worker {
         loop {
             let c = if self.later.is_empty() { self.rx.recv().ok() } else { Some(self.later.remove(0)) };
             match c {
-                Some(Cmd::Set(t)) => drop(self.own(text_items(&self.a, &t, false), false)),
+                Some(Cmd::Set(t)) => {
+                    let _ = self.own(text_items(&self.a, &t, false), false);
+                    for_wayland_apps(&t);
+                }
                 Some(Cmd::Paste(t, ask, done)) => {
                     let ok = self.paste(&t, ask).unwrap_or_else(|e| {
                         crate::debug(|| format!("paste: {e}"));
@@ -117,6 +120,7 @@ impl Worker {
                     });
                     if !ok {
                         let _ = self.own(text_items(&self.a, t.trim_end(), false), false);
+                        for_wayland_apps(t.trim_end());
                     }
                     done(ok);
                 }
@@ -376,6 +380,21 @@ impl Worker {
         self.x.flush()?;
         Ok(())
     }
+}
+
+/// Sway and its relatives show Wayland apps the clipboard of an X11 program only while an X11 window has the focus.
+/// There the text also goes through wl-copy, which people on these desktops have.
+fn for_wayland_apps(text: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    if !crate::wlr::offered() {
+        return;
+    }
+    let r = Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().and_then(|mut c| {
+        c.stdin.take().expect("asked for").write_all(text.as_bytes())?;
+        c.wait()
+    });
+    crate::debug(|| format!("wl-copy: {:?}", r.map(|s| s.success())));
 }
 
 /// `borrowed` text carries the mark that tells clipboard histories not to record it.

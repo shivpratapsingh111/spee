@@ -1,6 +1,6 @@
 [package]
 name = "spee"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "Apache-2.0"
 description = "On-device dictation for Linux"
@@ -13,6 +13,7 @@ exclude = ["vendor/tinyasr"]
 tinyasr = { path = "vendor/tinyasr" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 zbus = "5"
 serde = "1"
 libc = "0.2"

@@ -1,8 +1,10 @@
 //! The shortcut on desktops without the shortcut portal: a key grab on X11, and a GNOME custom shortcut on Wayland.
+//! Where nothing lets Spee have keys of its own, the user gives a key to `spee --toggle` in the desktop's settings.
 
 use crate::keys::{Keys, ALT, CTRL, SHIFT, SUPER};
 use crate::{core::In, Msg};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc::Sender, Arc, Mutex};
 use std::time::Duration;
 use x11rb::connection::Connection;
@@ -111,15 +113,46 @@ pub fn grab(tx: &Sender<Msg>) -> R<()> {
 
 /// Whether Spee holds the keys itself, so nobody has to be asked for others.
 pub fn holding() -> bool {
-    HOLD.lock().unwrap().is_some()
+    HOLD.lock().unwrap().is_some() || crate::tiling::kind().is_some()
 }
 
 /// Changes the keys. None if another program has them.
 pub fn change(k: Keys) -> Option<(String, String)> {
-    let hold = HOLD.lock().unwrap().clone()?;
-    let names = hold.take(k).map_err(|e| crate::debug(|| format!("shortcut {}: {e}", k.name()))).ok()?;
+    let names = match HOLD.lock().unwrap().clone() {
+        Some(hold) => hold.take(k).map_err(|e| crate::debug(|| format!("shortcut {}: {e}", k.name()))).ok()?,
+        None => crate::tiling::change(k)?,
+    };
     k.save();
     Some(names)
+}
+
+/// This desktop gives programs no keys of their own.
+static BY_HAND: AtomicBool = AtomicBool::new(false);
+
+pub fn by_hand() -> bool {
+    BY_HAND.load(Relaxed)
+}
+
+/// What the keys are called where the user set them in the desktop: Spee never learns which they are.
+pub const YOURS: &str = "your key";
+
+fn used() -> Option<std::path::PathBuf> {
+    Some(crate::state_dir()?.join("own-key"))
+}
+
+/// The desktop has no way to give Spee keys. Reports whether the user has given a key to `spee --toggle` before.
+pub fn leave_to_user(tx: &Sender<Msg>) {
+    BY_HAND.store(true, Relaxed);
+    let known = used().is_some_and(|f| f.exists());
+    let _ = tx.send(Msg::Shortcuts(known.then(|| (YOURS.to_string(), String::new()))));
+}
+
+/// A press arrived from the command line: on a desktop without keys for programs, the user's own key works.
+pub fn told(tx: &Sender<Msg>) {
+    let Some(f) = used().filter(|f| by_hand() && !f.exists()) else { return };
+    if std::fs::create_dir_all(f.parent().expect("has a folder")).and_then(|_| std::fs::write(f, "")).is_ok() {
+        let _ = tx.send(Msg::Shortcuts(Some((YOURS.to_string(), String::new()))));
+    }
 }
 
 const LIST: &str = "org.gnome.settings-daemon.plugins.media-keys";
@@ -130,9 +163,13 @@ fn gsettings(args: &[&str]) -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
+pub fn is_gnome() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("GNOME"))
+}
+
 /// Adds two GNOME custom shortcuts. They only report a press, so there is no holding.
 pub fn gnome(tx: &Sender<Msg>, keys: Keys) -> bool {
-    if !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("GNOME")) {
+    if !is_gnome() {
         return false;
     }
     let Some(list) = gsettings(&["get", LIST, "custom-keybindings"]) else { return false };
@@ -159,7 +196,7 @@ pub fn gnome(tx: &Sender<Msg>, keys: Keys) -> bool {
 
 /// Removes them again.
 pub fn remove_gnome() {
-    if !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("GNOME")) {
+    if !is_gnome() {
         return;
     }
     let Some(list) = gsettings(&["get", LIST, "custom-keybindings"]) else { return };

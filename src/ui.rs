@@ -108,6 +108,11 @@ impl Ui {
         x.create_window(32, strip, screen.root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, visual, &aux)?;
         x.change_property8(PropMode::REPLACE, strip, AtomEnum::WM_NAME, AtomEnum::STRING, b"Spee")?;
         x.change_property8(PropMode::REPLACE, strip, AtomEnum::WM_CLASS, AtomEnum::STRING, b"spee\0Spee\0")?;
+        // Sway and its relatives give the keyboard to a window like this one unless it says what it is. The app must keep it.
+        let kind = x.intern_atom(false, b"_NET_WM_WINDOW_TYPE")?.reply()?.atom;
+        let notice = x.intern_atom(false, b"_NET_WM_WINDOW_TYPE_NOTIFICATION")?.reply()?.atom;
+        x.change_property32(PropMode::REPLACE, strip, kind, AtomEnum::ATOM, &[notice])?;
+        x.change_property32(PropMode::REPLACE, strip, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, &[1, 0, 0, 0, 0, 0, 0, 0, 0])?;
         x.create_gc(gc, strip, &CreateGCAux::new())?;
         let delete = x.intern_atom(false, b"WM_DELETE_WINDOW")?.reply()?.atom;
         let protocols = x.intern_atom(false, b"WM_PROTOCOLS")?.reply()?.atom;
@@ -148,7 +153,7 @@ impl Ui {
             opaque,
             window: None,
             ticked: Instant::now(),
-            languages: window::Languages { chosen: languages::chosen(), coming: vec![], failed: None },
+            languages: window::Languages { newer: crate::update::Newer::Unknown, chosen: languages::chosen(), coming: vec![], failed: None },
             visual,
             map,
             delete,

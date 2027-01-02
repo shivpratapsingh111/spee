@@ -1,6 +1,7 @@
 //! Spee: press a shortcut, speak, and the text is in the app you were already using. See SPEC.md.
 
 mod audio;
+mod cli;
 mod clipboard;
 mod core;
 mod draw;
@@ -16,9 +17,11 @@ mod remote;
 mod keys;
 mod shortcut;
 mod sublime;
+mod tiling;
 mod ui;
 mod update;
 mod window;
+mod wlr;
 
 use core::{Core, In, Out, View};
 use std::path::PathBuf;
@@ -60,6 +63,10 @@ pub enum Msg {
     InputMethod(std::os::fd::OwnedFd),
     /// A new version is in place. Repeated every hour.
     Updated,
+    /// What is known about newer versions, for the window.
+    Newer(update::Newer),
+    /// Other keys, asked for on the command line.
+    Keys(keys::Keys),
     /// Asked to stop, by the session or a signal.
     Stop,
 }
@@ -87,8 +94,11 @@ pub fn debug(f: impl FnOnce() -> String) {
 const NAME: &str = "org.spee.Spee";
 const PATH: &str = "/org/spee/Spee";
 
-/// How a second start reaches the running Spee.
-struct Remote(std::sync::Mutex<Sender<Msg>>);
+/// What `spee --status` says: the main thread keeps it up to date.
+type Status = std::sync::Arc<std::sync::Mutex<String>>;
+
+/// How a second start and the command line reach the running Spee.
+struct Remote(std::sync::Mutex<Sender<Msg>>, Status);
 #[zbus::interface(name = "org.spee.Spee")]
 impl Remote {
     fn open(&self, startup: String) {
@@ -97,14 +107,36 @@ impl Remote {
     fn input_method(&self, connection: zbus::zvariant::OwnedFd) {
         let _ = self.0.lock().unwrap().send(Msg::InputMethod(connection.into()));
     }
-    /// A press reported by an old GNOME's custom shortcut, which says nothing about holding.
+    /// A press reported by a desktop's own shortcut, which says nothing about holding.
     fn toggle(&self) {
         let tx = self.0.lock().unwrap();
+        oldkeys::told(&tx);
         let _ = tx.send(Msg::key(In::KeyDown));
         let _ = tx.send(Msg::key(In::KeyUp));
     }
+    /// From desktops that start one command when the key goes down and another when it goes up.
+    fn press(&self) {
+        let tx = self.0.lock().unwrap();
+        oldkeys::told(&tx);
+        let _ = tx.send(Msg::key(In::KeyDown));
+    }
+    fn release(&self) {
+        let _ = self.0.lock().unwrap().send(Msg::key(In::KeyUp));
+    }
     fn cancel(&self) {
         let _ = self.0.lock().unwrap().send(Msg::key(In::Cancel));
+    }
+    fn keys(&self, mods: u16, sym: u32) {
+        if let keys::Pressed::Good(k) = keys::Keys::pressed(mods, sym) {
+            let _ = self.0.lock().unwrap().send(Msg::Keys(k));
+        }
+    }
+    fn status(&self) -> String {
+        self.1.lock().unwrap().clone()
+    }
+    /// A newer version was installed from the command line.
+    fn updated(&self) {
+        let _ = self.0.lock().unwrap().send(Msg::Updated);
     }
     fn quit(&self) {
         let _ = self.0.lock().unwrap().send(Msg::Stop);
@@ -112,8 +144,13 @@ impl Remote {
 }
 
 /// Calls the running Spee, without starting one.
-pub fn ask_running(method: &str) -> bool {
-    Connection::session().and_then(|c| Proxy::new(&c, NAME, PATH, NAME)?.call_method(method, &()).map(drop)).is_ok()
+pub fn ask_running<B: serde::Serialize + zbus::zvariant::DynamicType>(method: &str, body: &B) -> bool {
+    Connection::session().and_then(|c| Proxy::new(&c, NAME, PATH, NAME)?.call_method(method, body).map(drop)).is_ok()
+}
+
+/// Asks the running Spee something.
+pub fn ask<T: serde::de::DeserializeOwned + zbus::zvariant::Type>(method: &str) -> Option<T> {
+    Connection::session().and_then(|c| Proxy::new(&c, NAME, PATH, NAME)?.call(method, &())).ok()
 }
 
 fn models() -> PathBuf {
@@ -137,46 +174,51 @@ fn first_start() -> bool {
     first
 }
 
-/// Reads the desktop's look now and passes on every change.
-fn follow_look(c: &Connection, tx: &Sender<Msg>) {
+/// Reads the desktop's look now, and passes on every change from then on.
+fn follow_look(c: &Connection, tx: &Sender<Msg>) -> Vec<Setting> {
     const APPEARANCE: &str = "org.freedesktop.appearance";
     const GNOME: &str = "org.gnome.desktop.interface";
     const KEYS: [(&str, &str); 5] = [(APPEARANCE, "color-scheme"), (APPEARANCE, "contrast"), (APPEARANCE, "reduced-motion"), (GNOME, "enable-animations"), (GNOME, "font-name")];
-    let send = |tx: &Sender<Msg>, key: &str, v: Value<'_>| {
+    let read = |key: &str, v: Value<'_>| {
         // Older portals wrap the value twice.
         let mut v = v;
         while let Value::Value(inner) = v {
             v = *inner;
         }
-        let set = match (key, &v) {
+        Some(match (key, &v) {
             ("color-scheme", Value::U32(n)) => Setting::Dark(*n == 1),
             ("contrast", Value::U32(n)) => Setting::Contrast(*n == 1),
             ("reduced-motion", Value::U32(n)) => Setting::Still(*n == 1),
             ("enable-animations", Value::Bool(b)) => Setting::Still(!b),
             ("font-name", Value::Str(f)) => Setting::Font(f.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ').to_string()),
-            _ => return,
-        };
-        let _ = tx.send(Msg::Look(set));
+            _ => return None,
+        })
     };
-    let Ok(p) = Proxy::new(c, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings") else { return };
+    let mut now = vec![];
+    let Ok(p) = Proxy::new(c, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings") else { return now };
     let changes = p.receive_signal("SettingChanged");
     for (ns, key) in KEYS {
         let v: zbus::Result<OwnedValue> = p.call("ReadOne", &(ns, key)).or_else(|_| p.call("Read", &(ns, key)));
-        if let Ok(v) = v {
-            send(tx, key, v.into());
+        match v {
+            Ok(v) => now.extend(read(key, v.into())),
+            // Not there at all: the other questions would wait as long for nothing.
+            Err(zbus::Error::MethodError(n, ..)) if n.contains("ServiceUnknown") || n.contains("NoReply") => break,
+            Err(zbus::Error::InputOutput(_)) => break,
+            Err(_) => {}
         }
     }
-    let (Ok(changes), tx) = (changes, tx.clone()) else { return };
+    let (Ok(changes), tx) = (changes, tx.clone()) else { return now };
     std::thread::spawn(move || {
         for m in changes {
             let b = m.body();
             if let Ok((ns, key, v)) = b.deserialize::<(&str, &str, Value<'_>)>() {
-                if KEYS.contains(&(ns, key)) {
-                    send(&tx, key, v);
+                if let Some(s) = read(key, v).filter(|_| KEYS.contains(&(ns, key))) {
+                    let _ = tx.send(Msg::Look(s));
                 }
             }
         }
     });
+    now
 }
 
 /// Turns the signals that stop a program into a message, so settings can be put back first. Call before any thread starts.
@@ -201,28 +243,13 @@ fn on_stop(tx: Sender<Msg>) {
 }
 
 fn main() {
-    if std::env::args().any(|a| a == "--input-method") {
-        return kwin::helper();
-    }
-    // Sent to the running Spee, without starting one.
-    for (arg, method) in [("--toggle", "Toggle"), ("--cancel", "Cancel"), ("--quit", "Quit")] {
-        if std::env::args().any(|a| a == arg) {
-            if !ask_running(method) {
-                eprintln!("Spee is not running.");
-            }
-            return;
-        }
-    }
-    if std::env::args().any(|a| a == "--version") {
-        return println!("spee {}", update::VERSION);
-    }
-    if std::env::args().any(|a| a == "--uninstall") {
-        return install::uninstall();
-    }
+    let background = cli::run();
     if !install::is_child() {
         std::process::exit(install::keep_running());
     }
-    let background = std::env::args().any(|a| a == "--background");
+    // After an update the user asked for, the window comes back.
+    let updated = install::window_wanted(None);
+    let background = background && !updated;
     let (tx, rx) = channel();
     // Big buffers go straight back to the system. Without this, about 10 MB of fragments stay after each dictation.
     // SAFETY: only sets a limit inside the allocator.
@@ -233,7 +260,8 @@ fn main() {
         Ok(c) => c,
         Err(e) => return eprintln!("Spee needs a desktop session: {e}"),
     };
-    let _ = session.object_server().at(PATH, Remote(tx.clone().into()));
+    let status = Status::default();
+    let _ = session.object_server().at(PATH, Remote(tx.clone().into(), status.clone()));
     let startup = std::env::var("DESKTOP_STARTUP_ID").or(std::env::var("XDG_ACTIVATION_TOKEN")).unwrap_or_default();
     let mut tries = 0;
     while !matches!(session.request_name_with_flags(NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into()), Ok(zbus::fdo::RequestNameReply::PrimaryOwner)) {
@@ -248,52 +276,25 @@ fn main() {
         }
         tries += 1;
     }
-    shortcut::register(&session);
-
-    let (etx, erx) = channel();
-    let (atx, arx) = channel();
-    let dir = models();
-    languages::tidy();
-    let choice: engine::Choice = std::sync::Arc::new(std::sync::Mutex::new(languages::chosen()));
-    let reload = etx.clone();
-    {
-        let (dir, choice, tx) = (dir.clone(), choice.clone(), tx.clone());
-        std::thread::spawn(move || engine::run(&dir, choice, erx, tx));
-    }
-    let vad = std::fs::read(dir.join("silero_vad.onnx")).ok().and_then(|b| tinyasr::Vad::from_onnx(&b).ok());
-    {
-        let tx = tx.clone();
-        std::thread::spawn(move || audio::run(vad, arx, etx, tx));
-    }
-
-    // The screen first: starting X11 makes GNOME restart IBus.
-    let start = Instant::now();
-    let mut ui = loop {
-        match ui::Ui::new(tx.clone()) {
-            Ok(u) => break Some(u),
-            // At login the screen may still be on its way.
-            Err(_) if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(250)),
-            Err(e) => {
-                eprintln!("Spee needs a screen: {e}");
-                std::process::exit(1);
-            }
-        }
-    };
-    follow_look(&session, &tx);
-    let clipboard = clipboard::Clipboard::new(remote::Remote::new(session.clone())).map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
-    let mut ime = field::Field::new(tx.clone());
-    sublime::refresh();
-    update::watch(tx.clone());
-    let mut last_used = Instant::now();
-    let busy = power::watch(&session, &tx);
-    let (mut away, mut screen_gone, mut portal_gone) = (false, false, false);
+    install::prove();
+    // The desktop's services are asked from a thread of their own: where one of them hangs, as the portal does on
+    // some window managers, Spee and its window must not wait for it.
     let (ask, asked) = channel::<()>();
+    let (look, looked) = channel::<Vec<Setting>>();
     let wish = std::sync::Arc::new(std::sync::Mutex::new(keys::Keys::saved()));
     let (to_portal, bye) = (session.clone(), session.clone());
     {
         let (tx, wish) = (tx.clone(), wish.clone());
         std::thread::spawn(move || {
             use shortcut::End;
+            shortcut::register(&session);
+            // If the main thread has stopped waiting, the look arrives like any later change.
+            if let Err(late) = look.send(follow_look(&session, &tx)) {
+                late.0.into_iter().for_each(|s| drop(tx.send(Msg::Look(s))));
+            }
+            if let Some(kind) = tiling::kind() {
+                return tiling::run(&tx, kind);
+            }
             let (mut failed, mut had) = (0, false);
             for n in 1.. {
                 let want = *wish.lock().unwrap();
@@ -328,7 +329,10 @@ fn main() {
                     Err(e) => {
                         debug(|| format!("shortcut portal: {e}"));
                         let absent = matches!(&e, zbus::Error::MethodError(n, ..) if n.contains("Unknown"));
-                        let old = if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+                        // The portal is there and has nothing for keys, as on Sway's relatives.
+                        let never = matches!(&e, zbus::Error::MethodError(n, ..) if n.contains("UnknownMethod") || n.contains("UnknownInterface"));
+                        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+                        let old = if !wayland {
                             oldkeys::grab(&tx).map_err(|e| debug(|| format!("shortcut grab: {e}"))).is_ok()
                         } else {
                             absent && oldkeys::gnome(&tx, want)
@@ -336,6 +340,11 @@ fn main() {
                         failed += 1;
                         match old {
                             true => None,
+                            // No portal for keys and no GNOME: the keys are set in the desktop itself.
+                            false if wayland && (never || failed == 6) && !oldkeys::is_gnome() => {
+                                oldkeys::leave_to_user(&tx);
+                                return;
+                            }
                             // Right after login the desktop may not be ready yet.
                             false if failed < 6 => Some(failed),
                             false => {
@@ -355,6 +364,49 @@ fn main() {
             }
         });
     }
+
+    let (etx, erx) = channel();
+    let (atx, arx) = channel();
+    let dir = models();
+    languages::tidy();
+    let choice: engine::Choice = std::sync::Arc::new(std::sync::Mutex::new(languages::chosen()));
+    let reload = etx.clone();
+    {
+        let (dir, choice, tx) = (dir.clone(), choice.clone(), tx.clone());
+        std::thread::spawn(move || engine::run(&dir, choice, erx, tx));
+    }
+    let vad = std::fs::read(dir.join("silero_vad.onnx")).ok().and_then(|b| tinyasr::Vad::from_onnx(&b).ok());
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || audio::run(vad, arx, etx, tx));
+    }
+
+    // The screen first: starting X11 makes GNOME restart IBus.
+    let start = Instant::now();
+    let mut ui = loop {
+        match ui::Ui::new(tx.clone()) {
+            Ok(u) => break Some(u),
+            // At login the screen may still be on its way.
+            Err(_) if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(250)),
+            Err(e) => {
+                // Not a failure of this version: at logout the screen goes first, and nothing is left to do.
+                eprintln!("Spee needs a screen: {e}");
+                std::process::exit(0);
+            }
+        }
+    };
+    // The desktop's look, if it says so soon enough for the first picture.
+    if let (Some(u), Ok(now)) = (&mut ui, looked.recv_timeout(Duration::from_millis(if background { 0 } else { 400 }))) {
+        now.iter().for_each(|s| u.set(s));
+    }
+    drop(looked);
+    let clipboard = clipboard::Clipboard::new(remote::Remote::new(bye.clone())).map_err(|e| debug(|| format!("no clipboard: {e}"))).ok();
+    let mut ime = field::Field::new(tx.clone());
+    sublime::refresh();
+    update::watch(tx.clone());
+    let mut last_used = Instant::now();
+    let busy = power::watch(&bye, &tx);
+    let (mut away, mut screen_gone, mut portal_gone) = (false, false, false);
 
     let begin = Instant::now();
     let now = || begin.elapsed().as_secs_f64();
@@ -376,9 +428,44 @@ fn main() {
         let _ = reload.send(engine::Cmd::Load);
     };
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    // Looks for a newer version when the window opens, at most once an hour, and only where updates are wanted.
+    let mut looked_at: Option<Instant> = None;
+    let mut look_for_newer = |u: &mut ui::Ui, asked: bool| {
+        use update::Newer::*;
+        let due = looked_at.is_none_or(|t| t.elapsed() > update::HOUR);
+        let wanted = asked || install::updates() == Some(true) && update::can_install() && due;
+        if wanted && matches!(u.languages.newer, Unknown | Latest | Failed) {
+            looked_at = Some(Instant::now());
+            u.languages.newer = Looking;
+            update::look(tx.clone());
+        }
+    };
+    let say = |keys: Option<&str>| {
+        let way = match () {
+            _ if oldkeys::by_hand() => "set in your desktop, for the command spee --toggle",
+            _ if tiling::kind() == Some(tiling::Kind::Sway) => "added to Sway by Spee",
+            _ if tiling::kind() == Some(tiling::Kind::Hyprland) => "added to Hyprland by Spee",
+            _ if oldkeys::holding() => "taken by Spee itself",
+            _ => "from your desktop",
+        };
+        let keys = match keys {
+            Some(_) if oldkeys::by_hand() => format!("Shortcut: {way}"),
+            Some(k) => format!("Shortcut: {k}, {way}"),
+            None if oldkeys::by_hand() => "Shortcut: none yet. Give a key to the command spee --toggle in your desktop's settings".to_string(),
+            None => "Shortcut: none. Choose one with: spee --shortcut Super+X".to_string(),
+        };
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or("unnamed".into());
+        let screen = if wayland { "Wayland" } else { "X11" };
+        *status.lock().unwrap() = format!("Spee {} is running.\n{keys}\nLanguage: {}\nDesktop: {desktop} on {screen}", update::VERSION, languages::chosen().name);
+    };
+    say(None);
     // Whoever starts Spee wants to see that it is there.
     if let (Some(u), false) = (&mut ui, background) {
         u.keys = (keys::Keys::saved().name(), keys::Keys::saved().cancel().name());
+        if updated {
+            u.languages.newer = update::Newer::Latest;
+        }
+        look_for_newer(u, false);
         u.open_window(Top::NoText, &startup);
         debug(|| format!("window {:.0} ms after the start", start.elapsed().as_secs_f64() * 1e3));
     }
@@ -425,6 +512,7 @@ fn main() {
             Ok(Msg::Shortcuts(keys)) => {
                 has_shortcut = keys.is_some();
                 asking = false;
+                say(keys.as_ref().map(|k| k.0.as_str()));
                 if let (Some(u), None) = (&mut ui, &keys) {
                     u.keys.0 = keys::Keys::saved().name();
                 }
@@ -435,7 +523,7 @@ fn main() {
                         }
                         u.keys_set(k);
                     }
-                    (None, Some(u)) if u.needs_shortcut() => u.keys_refused(),
+                    (None, Some(u)) if u.needs_shortcut() && !oldkeys::by_hand() => u.keys_refused(),
                     (None, _) if !background => open = Some(String::new()),
                     _ => {}
                 }
@@ -490,10 +578,19 @@ fn main() {
                 }
                 None
             }
+            Ok(Msg::Newer(n)) => {
+                if let Some(u) = &mut ui {
+                    u.languages.newer = n;
+                    u.paint_window();
+                }
+                None
+            }
             Ok(Msg::Stop) => {
                 let _ = bye.release_name(NAME);
+                ui.iter_mut().for_each(|u| u.close_window());
                 ime.quit();
                 oldkeys::remove_gnome();
+                tiling::release();
                 return;
             }
             Ok(Msg::Download(l, step)) => {
@@ -516,7 +613,25 @@ fn main() {
                 }
                 None
             }
-            Ok(Msg::Ui(e)) => match ui.as_mut().and_then(|u| u.event(&e)) {
+            Ok(m @ (Msg::Ui(_) | Msg::Keys(_))) => match match m {
+                Msg::Ui(e) => ui.as_mut().and_then(|u| u.event(&e)),
+                Msg::Keys(k) => Some(Action::Keys(k)),
+                _ => None,
+            } {
+                Some(Action::Update) => {
+                    use update::Newer::*;
+                    match ui.as_ref().map(|u| u.languages.newer.clone()) {
+                        Some(Is(_)) if update::can_install() => {
+                            ui.iter_mut().for_each(|u| u.languages.newer = Installing);
+                            update::install_now(tx.clone());
+                        }
+                        // A package: its system installs it, from the page with the downloads.
+                        Some(Is(_)) => drop(std::process::Command::new("xdg-open").arg(update::PAGE).stdin(std::process::Stdio::null()).spawn()),
+                        _ => ui.iter_mut().for_each(|u| look_for_newer(u, true)),
+                    }
+                    ui.iter_mut().for_each(|u| u.paint_window());
+                    None
+                }
                 Some(Action::Cancel) => Some(In::Cancel),
                 Some(Action::Copy) => {
                     clipboard.iter().for_each(|c| c.set(core.last()));
@@ -586,6 +701,9 @@ fn main() {
                     if oldkeys::holding() {
                         let names = oldkeys::change(k);
                         has_shortcut |= names.is_some();
+                        if let Some(n) = &names {
+                            say(Some(&n.0));
+                        }
                         ui.iter_mut().for_each(|u| match &names {
                             Some(n) => u.keys_set(n.clone()),
                             None => u.keys_taken(&k.name()),
@@ -603,8 +721,10 @@ fn main() {
                 Some(Action::Quit) => {
                     // From here on, a new Spee may start.
                     let _ = bye.release_name(NAME);
+                    ui.iter_mut().for_each(|u| u.close_window());
                     ime.quit();
                     oldkeys::remove_gnome();
+                    tiling::release();
                     return;
                 }
                 Some(Action::Languages | Action::ChangeKeys | Action::Back | Action::Close | Action::Drag) | None => None,
@@ -618,6 +738,7 @@ fn main() {
                 "" => Top::NoText,
                 t => Top::LastText(t.to_string()),
             };
+            look_for_newer(u, false);
             u.open_window(top, &startup);
         }
         let mut todo: Vec<Out> = ev.map_or(vec![], |e| core.handle(at.unwrap_or(now()), e));
@@ -677,12 +798,19 @@ fn main() {
         if !core.busy() {
             let _ = busy.send(false);
             if screen_gone {
-                // The first process starts Spee again, with a new connection.
+                // The first process starts Spee again, with a new connection, if there still is a screen.
                 ime.quit();
-                std::process::exit(1);
+                std::process::exit(install::AGAIN);
             }
             if portal_gone && !core.key_down() {
                 ime.quit();
+                std::process::exit(install::AGAIN);
+            }
+            // The update the user asked for is in place: the new version starts, with its window if it was open.
+            if let Some(u) = ui.as_ref().filter(|u| u.languages.newer == update::Newer::Installed && core.idle() && downloads.is_empty()) {
+                install::window_wanted(Some(u.window_open()));
+                ime.quit();
+                tiling::release();
                 std::process::exit(install::AGAIN);
             }
         }
