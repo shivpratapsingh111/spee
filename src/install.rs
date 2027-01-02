@@ -1,7 +1,8 @@
 //! Where Spee is installed, keeping it running, and removing it.
 //!
 //! An install by script looks like this: `~/.local/share/spee/versions/<version>/` holds the program and its models,
-//! `current` and `previous` point to two of them, and `bad` names a version that did not start.
+//! `current` and `previous` point to two of them, `bad` names a version that did not start, and `good` the one that
+//! has run for a minute.
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -78,12 +79,31 @@ pub fn point(root: &Path, name: &str, to: &Path) -> std::io::Result<()> {
 /// Goes back to the version before this one and remembers not to install this one again.
 fn go_back(root: &Path) -> bool {
     let (Ok(now), Ok(before)) = (root.join("current").canonicalize(), root.join("previous").canonicalize()) else { return false };
-    if now == before {
+    // Only a version that never ran is to blame. Later it is the desktop that ends Spee, at logout for example.
+    if now == before || std::fs::read(root.join("good")).is_ok_and(|g| g == now.file_name().unwrap_or_default().as_encoded_bytes()) {
         return false;
     }
     crate::debug(|| format!("going back to {}", before.display()));
     let _ = std::fs::write(root.join("bad"), now.file_name().unwrap_or_default().as_encoded_bytes());
     point(root, "current", &before).is_ok()
+}
+
+/// Remembers, after a minute, that this version runs here.
+pub fn prove() {
+    let Some(root) = root() else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        let _ = std::fs::write(root.join("good"), crate::update::VERSION);
+    });
+}
+
+/// Whether the window should open although nobody started Spee by hand: it was open when the user asked for an update.
+pub fn window_wanted(set: Option<bool>) -> bool {
+    let Some(f) = crate::state_dir().map(|d| d.join("show-window")) else { return false };
+    match set {
+        Some(true) => std::fs::write(f, "").is_ok(),
+        _ => std::fs::remove_file(f).is_ok(),
+    }
 }
 
 /// True in the process that does the work. The first process only starts it, and starts it again after a crash.
@@ -161,7 +181,7 @@ pub fn keep_running() -> i32 {
 pub fn uninstall() {
     let Some(data) = data_home() else { return };
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    crate::ask_running("Quit");
+    crate::ask_running("Quit", &());
     // Give it a moment to put the desktop's settings back.
     std::thread::sleep(Duration::from_millis(700));
     crate::oldkeys::remove_gnome();

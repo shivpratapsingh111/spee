@@ -97,6 +97,34 @@ impl Keys {
         self.with(|m| m.3.to_string(), self.word().unwrap_or_default().0)
     }
 
+    /// X's name for the key, which window managers use too.
+    pub fn x_name(self) -> String {
+        self.word().unwrap_or_default().0
+    }
+
+    /// From what people write: "Super+Shift+X", "ctrl+alt+space", "F9".
+    pub fn parse(s: &str) -> Option<Keys> {
+        let mut parts: Vec<String> = s.split('+').map(|p| p.trim().to_lowercase()).collect();
+        let key = parts.pop()?;
+        let mut mods = 0;
+        for p in parts {
+            mods |= match p.as_str() {
+                "super" | "meta" | "win" | "logo" | "mod4" => SUPER,
+                "ctrl" | "control" => CTRL,
+                "alt" | "mod1" => ALT,
+                "shift" => SHIFT,
+                _ => return None,
+            };
+        }
+        let named = NAMED.iter().find(|n| n.1.to_lowercase() == key || n.2.to_lowercase() == key).map(|n| n.0);
+        let f = || key.strip_prefix('f')?.parse::<u32>().ok().filter(|n| (1..=35).contains(n)).map(|n| 0xffbd + n);
+        let one = || Some(key.chars().next().filter(|c| key.len() == 1 && c.is_ascii_graphic())? as u32);
+        match Keys::pressed(mods, named.or_else(f).or_else(one)?) {
+            Pressed::Good(k) => Some(k),
+            _ => None,
+        }
+    }
+
     pub fn saved() -> Keys {
         file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| Keys::read(&s)).unwrap_or(Keys::USUAL)
     }
@@ -148,5 +176,15 @@ mod tests {
             assert_eq!(Keys::read(s), None, "a damaged file");
         }
         assert_eq!(Keys::read("8 120\n"), Some(Keys { mods: ALT, sym: 0x78 }));
+    }
+
+    #[test]
+    fn keys_as_people_write_them() {
+        for (said, name) in [("Super+X", "Super+X"), ("ctrl + alt + d", "Ctrl+Alt+D"), ("f9", "F9"), ("Win+Shift+Space", "Super+Shift+Space"), ("alt+page up", "Alt+Page Up"), ("Ctrl+.", "Ctrl+."), ("super+f", "Super+F")] {
+            assert_eq!(Keys::parse(said).map(Keys::name).as_deref(), Some(name), "{said}");
+        }
+        for bad in ["", "x", "Shift+X", "Hyper+X", "Super+", "Super+xy", "f99"] {
+            assert_eq!(Keys::parse(bad), None, "{bad}");
+        }
     }
 }

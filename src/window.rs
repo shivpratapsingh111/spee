@@ -4,6 +4,7 @@
 use crate::draw::{ease, Look, Piece::*, SHADOW};
 use crate::languages::{Language, ALL};
 use crate::keys::{Keys, Pressed};
+use crate::update::{self, Newer};
 use crate::{install, oldkeys, sublime};
 use std::time::Instant;
 use tiny_skia::Pixmap;
@@ -33,6 +34,8 @@ pub enum Action {
     /// Starting at login.
     Login,
     Updates,
+    /// Looks for a newer version, or installs the one that was found.
+    Update,
     /// Uses this language, and downloads it first if necessary.
     Pick(&'static Language),
     Remove(&'static Language),
@@ -55,8 +58,9 @@ pub enum Top {
     NoShortcut,
 }
 
-/// What the main thread knows about languages.
+/// What the main thread knows about languages, and about newer versions.
 pub struct Languages {
+    pub newer: Newer,
     pub chosen: &'static Language,
     /// The downloads that are running, with the share that has arrived.
     pub coming: Vec<(&'static Language, f32)>,
@@ -267,6 +271,8 @@ impl Window {
                 }
                 None
             }
+            // These keys are set in the desktop.
+            Action::ChangeKeys | Action::SetShortcut if oldkeys::by_hand() => None,
             Action::ChangeKeys | Action::SetShortcut if a == Action::ChangeKeys || oldkeys::holding() => {
                 self.choosing = match self.choosing {
                     Choosing::No => Choosing::Listening,
@@ -511,22 +517,23 @@ impl Window {
     fn first(&self) -> Option<Action> {
         match self.top {
             Top::LastText(_) => Some(Action::Copy),
-            Top::NoShortcut => Some(Action::SetShortcut),
-            Top::NoText => None,
+            Top::NoShortcut if !oldkeys::by_hand() => Some(Action::SetShortcut),
+            Top::NoShortcut | Top::NoText => None,
         }
     }
 
     /// The settings that exist on this computer, with the state of each switch.
-    fn settings(&self) -> Vec<(&str, Action, Option<bool>)> {
+    fn settings(&self) -> Vec<(String, Action, Option<bool>)> {
         let keys = self.note.as_deref().unwrap_or("Shortcut");
-        let mut rows = vec![("Language", Action::Languages, None), (keys, Action::ChangeKeys, None), ("Start at login", Action::Login, Some(install::starts_at_login()))];
+        let mut rows = vec![("Language".into(), Action::Languages, None), (keys.into(), Action::ChangeKeys, None), ("Start at login".into(), Action::Login, Some(install::starts_at_login()))];
         if let Some(on) = install::updates() {
-            rows.push(("Update automatically", Action::Updates, Some(on)));
+            rows.push(("Update automatically".into(), Action::Updates, Some(on)));
         }
         if let Some(on) = sublime::added() {
             let label = if self.refused { "Couldn’t add to Sublime Text" } else { "Live words in Sublime Text" };
-            rows.push((label, Action::Sublime, Some(on)));
+            rows.push((label.into(), Action::Sublime, Some(on)));
         }
+        rows.push((format!("Version {}", update::VERSION), Action::Update, None));
         rows
     }
 
@@ -546,22 +553,30 @@ impl Window {
         let shown = lines.min(TEXT_LINES);
         self.lines = (lines, shown);
         self.scroll = self.scroll.min(lines - shown);
-        let button = self.top != Top::NoText;
+        let button = self.first().is_some();
         let top = 14.0 + shown as f32 * TEXT_LINE + if button { 48.0 } else { 14.0 };
 
         let first = self.first();
-        let rows: Vec<_> = self.settings().into_iter().map(|(l, a, on)| (l.to_string(), a, on)).collect();
+        let rows = self.settings();
 
         let settings = HEAD + top + 14.0;
         let end = settings + rows.len() as f32 * ROW + 2.0 * EDGE;
         let tall = (end + 14.0 + 30.0 + PAD).round();
         let mut pix = look.canvas(WIDTH + 2.0 * SHADOW, tall + 2.0 * SHADOW);
 
-        let lacking = if oldkeys::holding() { format!("{go} already belongs to another app.") } else { "Spee needs a shortcut to start.".into() };
+        let lacking = match () {
+            _ if oldkeys::by_hand() => "In your desktop, give a key to".to_string(),
+            _ if oldkeys::holding() => format!("{go} already belongs to another app."),
+            _ => "Spee needs a shortcut to start.".into(),
+        };
         let y = SHADOW + HEAD;
         look.card(&mut pix, left, y, WIDTH - 2.0 * PAD, top);
         match &block {
             Some(b) => drop(look.put(&mut pix, b, left + 18.0, y + 14.0, c.ink, self.scroll..self.scroll + shown, usize::MAX)),
+            None if self.top == Top::NoShortcut && oldkeys::by_hand() => {
+                let w = look.text(&mut pix, &lacking, left + 18.0, y + 14.0, 14.0, c.ink, false);
+                look.pieces(&mut pix, &[Key("spee --toggle")], left + 18.0 + w + 6.0, y + 15.0, c.ink);
+            }
             None if self.top == Top::NoShortcut => drop(look.text(&mut pix, &lacking, left + 18.0, y + 14.0, 14.0, c.ink, false)),
             None => drop(look.pieces(&mut pix, &[Text("Press"), Key(go), Text("and start speaking.")], left + 18.0, y + 15.0, c.ink)),
         }
@@ -592,6 +607,26 @@ impl Window {
                     let value = if self.listening() { "Press the new keys" } else { "Asking your desktop" };
                     let w = look.width(value, 14.0);
                     look.text(&mut pix, value, right - 18.0 - w, y + 12.0, 14.0, c.ink, false);
+                }
+                None if action == Action::Update || action == Action::ChangeKeys && oldkeys::by_hand() => {
+                    // Only what can be pressed has an arrow.
+                    let (value, press) = match &known.newer {
+                        _ if action == Action::ChangeKeys => ("spee --toggle".to_string(), false),
+                        Newer::Unknown => ("Look for updates".into(), true),
+                        Newer::Looking => ("Looking".into(), false),
+                        Newer::Latest => ("Latest version".into(), false),
+                        Newer::Is(v) if update::can_install() => (format!("Update to {v}"), true),
+                        Newer::Is(v) => (format!("Get {v}"), true),
+                        Newer::Installing => ("Updating".into(), false),
+                        Newer::Installed => ("Starting again".into(), false),
+                        Newer::Failed => ("Couldn’t look. Try again".into(), true),
+                    };
+                    let (w, soft) = (look.width(&value, 14.0), look.soft());
+                    let ink = if matches!(known.newer, Newer::Is(_)) && action == Action::Update { c.ink } else { soft };
+                    look.text(&mut pix, &value, right - if press { 34.0 } else { 18.0 } - w, y + 12.0, 14.0, ink, false);
+                    if press {
+                        look.line(&mut pix, &[(right - 23.0, y + 17.0), (right - 18.0, y + 22.0), (right - 23.0, y + 27.0)], ink, 1.6);
+                    }
                 }
                 None => {
                     let value = match known.coming.last() {
@@ -714,7 +749,7 @@ mod tests {
     /// A window that changed its size showed half a page until the desktop had followed.
     #[test]
     fn pages_change_places_in_a_picture_of_one_size() {
-        let known = Languages { chosen: &ALL[0], coming: vec![], failed: None };
+        let known = Languages { newer: Newer::Unknown, chosen: &ALL[0], coming: vec![], failed: None };
         for still in [false, true] {
             let mut look = Look::new(1.0);
             look.still = still;

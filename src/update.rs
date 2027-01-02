@@ -1,5 +1,6 @@
-//! Updates for installs by script: once a day Spee asks GitHub for the newest version and sends nothing else. An
-//! update counts only with a valid signature that names this very version and kind of processor.
+//! Updates for installs by script: once a day, and when its window opens, Spee asks GitHub for the newest version and
+//! sends nothing else. An update counts only with a valid signature that names this very version and kind of processor.
+//! Copies from a package only look when the user asks, and only say what they found.
 
 use crate::{install, Msg};
 use std::path::Path;
@@ -21,7 +22,27 @@ pub const VERSION: &str = match option_env!("SPEE_TEST_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+/// Where people download Spee.
+pub const PAGE: &str = "https://github.com/shivpratapsingh111/spee/releases/latest";
+
 type R<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// What Spee knows about newer versions, for its window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Newer {
+    /// Nobody has looked yet.
+    Unknown,
+    Looking,
+    Latest,
+    Is(String),
+    Installing,
+    /// In place; it runs from the next start on.
+    Installed,
+    Failed,
+}
+
+/// One at a time: they share a folder.
+static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn key() -> Option<String> {
     let k = KEY.unwrap_or(include_str!("../build/spee.pub"));
@@ -43,7 +64,12 @@ pub fn watch(tx: Sender<Msg>) {
                         }
                         return;
                     }
-                    r => crate::debug(|| format!("update: {r:?}")),
+                    r => {
+                        if let Ok(false) = r {
+                            let _ = tx.send(Msg::Newer(Newer::Latest));
+                        }
+                        crate::debug(|| format!("update: {r:?}"))
+                    }
                 }
             }
             std::thread::sleep(DAY);
@@ -75,8 +101,62 @@ fn fetch(name: &str, to: &Path, most: u64) -> R<()> {
     Ok(())
 }
 
+/// The newest version, if it is newer than this one.
+pub fn newest() -> R<Option<String>> {
+    let f = crate::state_dir().ok_or("no home folder")?.join(format!("newest-{}", std::process::id()));
+    std::fs::create_dir_all(f.parent().expect("has a folder"))?;
+    let new = fetch("version", &f, 100).and_then(|_| Ok(std::fs::read_to_string(&f)?.trim().to_string()));
+    let _ = std::fs::remove_file(&f);
+    let new = new?;
+    Ok((numbers(&new).ok_or("not a version")? > numbers(VERSION).ok_or("not a version")?).then_some(new))
+}
+
+/// Whether this copy can replace itself. Packages are updated by their system.
+pub fn can_install() -> bool {
+    install::root().is_some() && key().is_some()
+}
+
+/// Installs the newest version now, because the user asked. True if there was one.
+pub fn install() -> R<bool> {
+    let (Some(root), Some(key)) = (install::root(), key()) else { return Err("this copy is updated by its package".into()) };
+    // Whoever asks by hand may try again a version that once did not start.
+    let _ = std::fs::remove_file(root.join("bad"));
+    check(&root, &key)
+}
+
+/// Looks for a newer version, for the window.
+pub fn look(tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        let r = newest();
+        crate::debug(|| format!("newest version: {r:?}"));
+        let _ = tx.send(Msg::Newer(match r {
+            Ok(Some(v)) => Newer::Is(v),
+            Ok(None) => Newer::Latest,
+            Err(_) => Newer::Failed,
+        }));
+    });
+}
+
+/// Installs the newest version, for the window.
+pub fn install_now(tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        let r = install();
+        crate::debug(|| format!("update by hand: {r:?}"));
+        let _ = tx.send(Msg::Newer(match r {
+            Ok(true) => Newer::Installed,
+            Ok(false) => Newer::Latest,
+            Err(_) => Newer::Failed,
+        }));
+    });
+}
+
 /// Installs a newer version if there is one. It runs from the next start on.
 fn check(root: &Path, key: &str) -> R<bool> {
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    // Another check may have installed it meanwhile.
+    if root.join("current").canonicalize().ok().and_then(|c| Some(numbers(c.file_name()?.to_str()?)? > numbers(VERSION)?)) == Some(true) {
+        return Ok(true);
+    }
     let tmp = root.join("download");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;

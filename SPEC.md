@@ -185,7 +185,8 @@ A real computer without AVX will be slower than this simulation. There, live wor
 | `sudo apt install spee` | Later, through apt only |
 | Build from source | By hand |
 
-- **Updates.** Spee asks GitHub for the newest version once a day and sends nothing else. An update must carry a valid signature. If the new version fails to start twice, the previous one returns.
+- **Updates.** Spee asks GitHub for the newest version once a day and when its window opens, and sends nothing else. An update must carry a valid signature. If the new version fails to start twice, the previous one returns; a version that has run for a minute is never taken back, because what ends it later is the desktop (at logout the screen goes first), not the update. The window's last row shows the version, looks for a newer one, and installs it on a click.
+- **Window managers.** On Sway and Hyprland Spee adds its keys to the running compositor (`swaymsg bindsym`, `hyprctl`), which start `spee --press` and `spee --release`; it adds them again after a reload and removes them when it quits. Where nothing gives a program keys, the user gives one to `spee --toggle`. Text goes through the second input method protocol, taken only for the length of a dictation.
 - **Starting.** Spee starts right after installing and at each login.
 - **Uninstall.** `spee --uninstall`, or remove the package. Spee stops, clears its KDE setting or GNOME shortcut, and removes its files.
 - **Reach.** Programs are built against an older system library (glibc 2.35), so they should run on distributions from 2022 on.
